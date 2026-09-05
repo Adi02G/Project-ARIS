@@ -1,57 +1,54 @@
-# Be More Agent 🤖
-**A Customizable, Offline-First AI Agent for Raspberry Pi**
+# Project ARIS 🤖
+**Artificial Responsive Intelligence System — Offline-First Multimodal AI Agent**
 
-[![Watch the Demo](https://img.youtube.com/vi/l5ggH-YhuAw/maxresdefault.jpg)](https://youtu.be/l5ggH-YhuAw)
+![Python](https://img.shields.io/badge/Python-3.9%2B-blue) ![Platform](https://img.shields.io/badge/Platform-Raspberry%20Pi%205%20%2F%20PC-red) ![License](https://img.shields.io/badge/License-MIT-green)
 
-![Python](https://img.shields.io/badge/Python-3.9%2B-blue) ![Platform](https://img.shields.io/badge/Platform-Raspberry%20Pi-red) ![License](https://img.shields.io/badge/License-MIT-green)
-
-This project turns a Raspberry Pi into a fully functional, conversational AI agent. Unlike cloud-based assistants, this agent runs **100% locally** on your device. It listens for a wake word, processes speech, "thinks" using a local Large Language Model (LLM), and speaks back with a low-latency neural voice—all while displaying reactive face animations.
-
-**It is designed as a blank canvas:** You can easily swap the face images and sound effects to create your own character!
+**ARIS** (**A**rtificial **R**esponsive **I**ntelligence **S**ystem) is an offline-first, multimodal AI agent designed for edge and local hardware (such as the Raspberry Pi 5). Guided by the philosophy **"Local by Default, Internet When Necessary,"** ARIS processes core conversation, voice recognition, vision, and actions locally on-device, and selectively queries the internet only when live external data is required.
 
 ## ✨ Features
 
-* **100% Local Intelligence**: Powered by **Ollama** (LLM) and **Whisper.cpp** (Speech-to-Text). No API fees, no cloud data usage.
-* **Open Source Wake Word**: Wakes up to your custom model using **OpenWakeWord** (Offline & Free). No access keys required.
-* **Hardware-Aware Audio**: Automatically detects your microphone's sample rate and resamples audio on the fly to prevent ALSA errors.
-* **Smart Web Search**: Uses DuckDuckGo to find real-time news and information when the LLM doesn't know the answer.
-* **Reactive Faces**: The GUI updates the character's face based on its state (Listening, Thinking, Speaking, Idle).
-* **Fast Text-to-Speech**: Uses **Piper TTS** for low-latency, high-quality voice generation on the Pi.
-* **Vision Capable**: Can "see" and describe the world using a connected camera and the **Moondream** vision model.
+* **Local by Default Intelligence**: Powered by **Ollama** (`gemma3:1b`) and **Faster-Whisper** / **Whisper.cpp** (Speech-to-Text). Zero cloud latency or subscription fees for local queries.
+* **Open Source Wake Word**: Continuous hands-free activation using **OpenWakeWord** (`wakeword.onnx`).
+* **Multimodal Edge Vision**: Can "see" and describe the environment using a connected camera and the **Moondream** vision model.
+* **Fast Neural Text-to-Speech**: Employs **Piper TTS** for ultra-responsive, high-quality voice synthesis.
+* **Hardware-Aware Audio**: Intelligently handles sample rate detection and in-memory processing.
+* **Selective Internet Bridge**: Connects via DuckDuckGo for live news and web searches only when required.
+* **Reactive Face Display**: Dynamic GUI states (Idle, Listening, Thinking, Speaking, Capturing, Warmup).
 
 ## 🛠️ Hardware Requirements
 
-* **Raspberry Pi 5** (Recommended) or Pi 4 (4GB RAM minimum)
-* USB Microphone & Speaker
-* LCD Screen (DSI or HDMI)
-* Raspberry Pi Camera Module
+* **Raspberry Pi 5** (Target edge hardware) or PC/Laptop (Development)
+* USB Microphone & Speaker / Earphones
+* Display / LCD Screen
+* Camera Module (Raspberry Pi Camera or USB Webcam)
 
 ---
 
 ## 📂 Project Structure
 
 ```text
-be-more-agent/
-├── agent.py                   # The main brain script
-├── setup.sh                   # Auto-installer script
-├── wakeword.onnx              # OpenWakeWord model (The "Ear")
-├── config.json                # User settings (Models, Prompt, Hardware)
-├── chat_memory.json           # Conversation history
+Project_ARIS/
+├── agent.py                   # Main lifecycle entry point
+├── config.json                # User settings & ARIS system prompts
+├── TRACKER.md                 # Development roadmap & test matrix
 ├── requirements.txt           # Python dependencies
-├── whisper.cpp/               # Speech-to-Text engine
+├── wakeword.onnx              # OpenWakeWord model
+├── setup.sh                   # Environment setup script
+├── start_agent.sh             # Agent startup script
+├── aris.desktop               # Desktop application launcher
 ├── piper/                     # Piper TTS engine & voice models
 ├── sounds/                    # Sound effects folder
-│   ├── greeting_sounds/       # Startup .wav files
-│   ├── thinking_sounds/       # Looping .wav files
-│   ├── ack_sounds/            # "I heard you" .wav files
-│   └── error_sounds/          # Error/Confusion .wav files
-└── faces/                     # Face images folder
-    ├── idle/                  # .png sequence for idle state
-    ├── listening/             # .png sequence for listening
-    ├── thinking/              # .png sequence for thinking
-    ├── speaking/              # .png sequence for speaking
-    ├── error/                 # .png sequence for errors
-    └── warmup/                # .png sequence for startup
+│   ├── greeting_sounds/       # Startup audio
+│   ├── thinking_sounds/       # Processing audio
+│   ├── ack_sounds/            # Wake acknowledgement
+│   └── error_sounds/          # Error audio
+└── faces/                     # Reactive face state frames
+    ├── idle/
+    ├── listening/
+    ├── thinking/
+    ├── speaking/
+    ├── capturing/
+    └── warmup/
 ```
 
 ---

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Project ARIS
+Comment=Launch Project ARIS — Artificial Responsive Intelligence System
+Exec=/home/pi/be-more-agent/start_agent.sh
+Path=/home/pi/be-more-agent
+Icon=/home/pi/be-more-agent/faces/idle/idle 01.png
+Terminal=true
+Categories=Utility;

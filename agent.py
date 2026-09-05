@@ -1,14 +1,9 @@
 # =========================================================================
-#  Be More Agent 🤖
-#  A Local, Offline-First AI Agent for Raspberry Pi
+#  Project ARIS 🤖
+#  Artificial Responsive Intelligence System
+#  An Offline-First Multimodal AI Agent for Edge & Local Hardware
 #
-#  Copyright (c) 2026 brenpoly
 #  Licensed under the MIT License
-#  Source: https://github.com/brenpoly/be-more-agent
-#
-#  DISCLAIMER:
-#  This software is provided "as is", without warranty of any kind.
-#  This project is a generic framework and includes no copyrighted assets.
 # =========================================================================
 
 import tkinter as tk
@@ -23,6 +18,7 @@ import random
 import re
 import sys
 import select
+import shutil
 import traceback
 import atexit
 import datetime
@@ -52,7 +48,7 @@ from duckduckgo_search import DDGS
 
 CONFIG_FILE = "config.json"
 MEMORY_FILE = "memory.json"
-BMO_IMAGE_FILE = "current_image.jpg"
+ARIS_IMAGE_FILE = "current_image.jpg"
 WAKE_WORD_MODEL = "./wakeword.onnx"
 WAKE_WORD_THRESHOLD = 0.5
 
@@ -60,11 +56,14 @@ WAKE_WORD_THRESHOLD = 0.5
 INPUT_DEVICE_NAME = None
 
 DEFAULT_CONFIG = {
+    "assistant_name": "ARIS",
+    "full_name": "Artificial Responsive Intelligence System",
     "text_model": "gemma3:1b",
     "vision_model": "moondream",
     "voice_model": "piper/en_GB-semaine-medium.onnx",
     "chat_memory": True,
     "camera_rotation": 0,
+    "system_prompt": "You are ARIS (Artificial Responsive Intelligence System), an offline-first multimodal AI assistant. Personality: Helpful, intelligent, concise, responsive. Style: Clear and direct. Short sentences. Friendly and proactive. If no tool is needed, reply normally. If a physical action is required, reply ONLY with the JSON tool format.",
     "system_prompt_extras": "",
     "input_device": None,
     "input_sample_rate": None
@@ -166,9 +165,9 @@ class BotStates:
     WARMUP = "warmup"       
 
 # --- SYSTEM PROMPT ---
-BASE_SYSTEM_PROMPT = """You are a helpful robot assistant running on a Raspberry Pi.
-Personality: Cute, helpful, robot.
-Style: Short sentences. Enthusiastic.
+BASE_SYSTEM_PROMPT = """You are ARIS (Artificial Responsive Intelligence System), an intelligent, offline-first multimodal AI assistant.
+Personality: Helpful, intelligent, concise, responsive.
+Style: Clear and direct. Short sentences. Friendly and proactive.
 
 INSTRUCTIONS:
 - If the user asks for a physical action (time, search, photo), output JSON.
@@ -180,10 +179,10 @@ User: What time is it?
 You: {"action": "get_time", "value": "now"}
 
 User: Hello!
-You: Hi! I am ready to help!
+You: Hi! I am ARIS, ready to assist you.
 
-User: Search for news about robots.
-You: {"action": "search_web", "value": "robots news"}
+User: Search for news about robotics.
+You: {"action": "search_web", "value": "robotics news"}
 
 User: What do you see right now?
 You: {"action": "capture_image", "value": "environment"}
@@ -191,7 +190,7 @@ You: {"action": "capture_image", "value": "environment"}
 ### END EXAMPLES ###
 """
 
-SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + "\n\n" + CURRENT_CONFIG.get("system_prompt_extras", "")
+SYSTEM_PROMPT = CURRENT_CONFIG.get("system_prompt", BASE_SYSTEM_PROMPT) + ("\n\n" + CURRENT_CONFIG.get("system_prompt_extras", "") if CURRENT_CONFIG.get("system_prompt_extras") else "")
 
 # Sound Directories
 greeting_sounds_dir = "sounds/greeting_sounds"
@@ -209,7 +208,7 @@ class BotGUI:
 
     def __init__(self, master):
         self.master = master
-        master.title("Pi Assistant")
+        master.title("ARIS — Artificial Responsive Intelligence System")
         master.attributes('-fullscreen', True) 
         master.bind('<Escape>', self.exit_fullscreen)
         
@@ -246,13 +245,14 @@ class BotGUI:
         self.oww_model = None
         if os.path.exists(WAKE_WORD_MODEL):
             try:
-                self.oww_model = Model(wakeword_model_paths=[WAKE_WORD_MODEL])
-                print("[INIT] Wake Word Loaded.", flush=True)
-            except TypeError:
+                self.oww_model = Model(wakeword_models=[WAKE_WORD_MODEL])
+                print("[INIT] Wake Word Loaded (New API).", flush=True)
+            except Exception:
                 try:
-                    self.oww_model = Model(wakeword_models=[WAKE_WORD_MODEL])
-                    print("[INIT] Wake Word Loaded (New API).", flush=True)
+                    self.oww_model = Model(wakeword_model_paths=[WAKE_WORD_MODEL])
+                    print("[INIT] Wake Word Loaded.", flush=True)
                 except Exception as e:
+                    print(f"[CRITICAL] Failed to load model: {e}")
                     print(f"[CRITICAL] Failed to load model: {e}")
             except Exception as e:
                 print(f"[CRITICAL] Failed to load model: {e}")
@@ -278,7 +278,7 @@ class BotGUI:
         self.load_animations()
         self.update_animation() 
         
-        threading.Thread(target=self.safe_main_execution, daemon=True).start()
+        self.master.after(200, lambda: threading.Thread(target=self.safe_main_execution, daemon=True).start())
 
     # --- HELPERS ---
 
@@ -294,7 +294,7 @@ class BotGUI:
         if self.exiting:
             return
         self.exiting = True
-        print("\n--- SHUTDOWN SEQUENCE ---", flush=True)
+        print("\n--- ARIS SHUTDOWN SEQUENCE ---", flush=True)
         if self.current_audio_process:
             try:
                 self.current_audio_process.terminate()
@@ -415,7 +415,10 @@ class BotGUI:
                 except: pass
             else:
                 self.overlay_label.place_forget()
-        self.master.after(0, _update)
+        try:
+            self.master.after(0, _update)
+        except (RuntimeError, tk.TclError):
+            pass
 
     def append_to_text(self, text, newline=True):
         def _update():
@@ -428,7 +431,10 @@ class BotGUI:
             self.response_text.see(tk.END)
             self.response_text.config(state=tk.DISABLED)
             
-        self.master.after(0, _update)
+        try:
+            self.master.after(0, _update)
+        except (RuntimeError, tk.TclError):
+            pass
 
     def _stream_to_text(self, chunk):
         def update_text_stream():
@@ -436,7 +442,10 @@ class BotGUI:
             self.response_text.insert(tk.END, chunk)
             self.response_text.see(tk.END) 
             self.response_text.config(state=tk.DISABLED)
-        self.master.after(0, update_text_stream)
+        try:
+            self.master.after(0, update_text_stream)
+        except (RuntimeError, tk.TclError):
+            pass
 
     # =========================================================================
     # 3. ACTION ROUTER
@@ -554,7 +563,7 @@ class BotGUI:
             self.set_state(BotStates.ERROR, f"Fatal Error: {str(e)[:40]}")
 
     def warm_up_logic(self):
-        self.set_state(BotStates.WARMUP, "Warming up brains...")
+        self.set_state(BotStates.WARMUP, "ARIS warming up...")
         try:
             ollama.generate(model=TEXT_MODEL, prompt="", keep_alive=-1)
         except Exception as e:
@@ -634,10 +643,16 @@ class BotGUI:
                         self.ptt_event.clear()
                         raise StopIteration("PTT")
 
-                    rlist, _, _ = select.select([sys.stdin], [], [], 0.001)
-                    if rlist: 
-                        sys.stdin.readline()
-                        raise StopIteration("CLI")
+                    if sys.platform != "win32":
+                        rlist, _, _ = select.select([sys.stdin], [], [], 0.001)
+                        if rlist: 
+                            sys.stdin.readline()
+                            raise StopIteration("CLI")
+                    else:
+                        import msvcrt
+                        if msvcrt.kbhit():
+                            sys.stdin.readline()
+                            raise StopIteration("CLI")
 
                     # If fallback mode (blocksize 0), read fixed amount
                     read_size = input_chunk_size
@@ -774,32 +789,53 @@ class BotGUI:
     def transcribe_audio(self, filename):
         print("Transcribing...", flush=True)
         try:
-            result = subprocess.run(
-                ["./whisper.cpp/build/bin/whisper-cli", "-m", "./whisper.cpp/models/ggml-base.en.bin", "-l", "en", "-t", "4", "-f", filename],
-                capture_output=True, text=True
-            )
-            transcription_lines = result.stdout.strip().split('\n')
-            if transcription_lines and transcription_lines[-1].strip():
-                last_line = transcription_lines[-1].strip()
-                if ']' in last_line: transcription = last_line.split("]")[1].strip()
-                else: transcription = last_line
-            else: transcription = ""
-            print(f"Heard: '{transcription}'", flush=True)
-            return transcription.strip()
+            whisper_bin = "./whisper.cpp/build/bin/whisper-cli"
+            if os.path.exists(whisper_bin):
+                result = subprocess.run(
+                    [whisper_bin, "-m", "./whisper.cpp/models/ggml-base.en.bin", "-l", "en", "-t", "4", "-f", filename],
+                    capture_output=True, text=True
+                )
+                transcription_lines = result.stdout.strip().split('\n')
+                if transcription_lines and transcription_lines[-1].strip():
+                    last_line = transcription_lines[-1].strip()
+                    if ']' in last_line: transcription = last_line.split("]")[1].strip()
+                    else: transcription = last_line
+                else: transcription = ""
+                print(f"Heard: '{transcription}'", flush=True)
+                return transcription.strip()
+            else:
+                if not hasattr(self, '_faster_whisper_model') or self._faster_whisper_model is None:
+                    from faster_whisper import WhisperModel
+                    self._faster_whisper_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
+                segments, _ = self._faster_whisper_model.transcribe(filename)
+                transcription = " ".join(seg.text for seg in segments).strip()
+                print(f"Heard: '{transcription}'", flush=True)
+                return transcription.strip()
         except Exception as e:
             print(f"Transcription Error: {e}")
             return ""
 
     def capture_image(self):
-        self.set_state(BotStates.CAPTURING, "Watching...")
+        self.set_state(BotStates.CAPTURING, "ARIS watching...")
         try:
-            subprocess.run(["rpicam-still", "-t", "500", "-n", "--width", "640", "--height", "480", "-o", BMO_IMAGE_FILE], check=True)
+            if shutil.which("rpicam-still"):
+                subprocess.run(["rpicam-still", "-t", "500", "-n", "--width", "640", "--height", "480", "-o", ARIS_IMAGE_FILE], check=True)
+            else:
+                import cv2
+                cap = cv2.VideoCapture(0)
+                ret, frame = cap.read()
+                cap.release()
+                if ret and frame is not None:
+                    cv2.imwrite(ARIS_IMAGE_FILE, frame)
+                else:
+                    print("Camera Error: Webcam capture failed", flush=True)
+                    return None
             rotation = CURRENT_CONFIG.get("camera_rotation", 0)
             if rotation != 0:
-                img = Image.open(BMO_IMAGE_FILE)
+                img = Image.open(ARIS_IMAGE_FILE)
                 img = img.rotate(rotation, expand=True) 
-                img.save(BMO_IMAGE_FILE)
-            return BMO_IMAGE_FILE
+                img.save(ARIS_IMAGE_FILE)
+            return ARIS_IMAGE_FILE
         except Exception as e:
             print(f"Camera Error: {e}")
             return None
@@ -966,9 +1002,16 @@ class BotGUI:
         print(f"[PIPER SPEAKING] '{clean}'", flush=True)
         voice_model = CURRENT_CONFIG.get("voice_model", "piper/en_GB-semaine-medium.onnx")
         
+        piper_bin = "./piper/piper"
+        if not os.path.exists(piper_bin):
+            if os.path.exists("./piper/piper.exe"):
+                piper_bin = "./piper/piper.exe"
+            elif shutil.which("piper"):
+                piper_bin = "piper"
+        
         try:
             self.current_audio_process = subprocess.Popen(
-                ["./piper/piper", "--model", voice_model, "--output-raw"], 
+                [piper_bin, "--model", voice_model, "--output-raw"], 
                 stdin=subprocess.PIPE, 
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL
@@ -1075,7 +1118,10 @@ class BotGUI:
             json.dump([full[0]] + conv, f, indent=4)
 
 if __name__ == "__main__":
-    print("--- SYSTEM STARTING ---", flush=True)
+    print("==================================================", flush=True)
+    print("  ARIS — Artificial Responsive Intelligence System", flush=True)
+    print("  Offline-First Multimodal AI Agent", flush=True)
+    print("==================================================", flush=True)
     root = tk.Tk()
     app = BotGUI(root)
     root.mainloop()
