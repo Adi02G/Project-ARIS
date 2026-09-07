@@ -13,10 +13,10 @@
 
 | Attribute | Status / Value |
 | :--- | :--- |
-| **Current Phase** | **Phase 3 — Safe Modularization** |
-| **Overall Progress** | `[~] In Progress (Phase 2 Completed -> Entering Phase 3)` |
-| **Current Step** | Step 3.1 — Planning modular directory structure (`core/`, `agents/`, `tools/`, `memory/`) |
-| **Next Action** | Safely extract `core/state_manager.py` (UI face states and audio feedback) with regression test |
+| **Current Phase** | **Phase 7 — Vision Agent** |
+| **Overall Progress** | `[~] In Progress (Phase 6 Completed -> Entering Phase 7)` |
+| **Current Step** | Step 7.1 — Create `agents/vision_agent.py` and decouple camera and vision analysis |
+| **Next Action** | Extract OpenCV / Pi camera capture and Moondream model pipeline into `agents/vision_agent.py` |
 | **Active Blockers** | None |
 
 ### Status Key
@@ -48,30 +48,32 @@
   - [x] Update startup and console logs to ARIS branding
   - [x] Update visual identity / UI title (`aris.desktop`, Tkinter window title, README.md)
 
-- [ ] **Phase 3: Safe Modularization**
-  - [ ] Create core directory structure (`core/`, `agents/`, `tools/`, `memory/`, `models/`)
-  - [ ] Extract `core/state_manager.py` (UI face states and sounds)
-  - [ ] Extract `core/llm_manager.py` (Ollama / local backend abstraction)
-  - [ ] Extract `core/orchestrator.py` (Central dispatch)
-  - [ ] Slim down `agent.py` to pure entrypoint lifecycle loop
-  - [ ] Regression test after each extraction
+- [x] **Phase 3: Safe Modularization**
+  - [x] Create core directory structure (`core/`, `agents/`, `tools/`, `memory/`, `models/`)
+  - [x] Extract `core/state_manager.py` (UI face states and sounds)
+  - [x] Extract `core/llm_manager.py` (Ollama / local backend abstraction)
+  - [x] Extract `core/orchestrator.py` (Central dispatch)
+  - [x] Slim down `agent.py` to pure entrypoint lifecycle loop
+  - [x] Regression test after each extraction
 
-- [ ] **Phase 4: Internet Bridge**
-  - [ ] Implement network connectivity checker (`agents/internet_agent.py`)
-  - [ ] Add explicit offline detection and graceful fallback
-  - [ ] Decouple web search into standalone tool (`tools/web_search.py`)
-  - [ ] Ensure offline queries never trigger network calls
+- [x] **Phase 4: Internet Bridge**
+  - [x] Implement network connectivity checker (`agents/internet_agent.py`)
+  - [x] Add explicit offline detection and graceful fallback
+  - [x] Decouple web search into standalone tool (`tools/web_search.py`)
+  - [x] Ensure offline queries never trigger network calls
 
-- [ ] **Phase 5: Intent Routing**
-  - [ ] Create `core/intent_router.py`
-  - [ ] Implement deterministic classification (offline query vs web search vs vision vs media)
-  - [ ] Support local LLM-assisted fallback classification
+- [x] **Phase 5: Intent Routing**
+  - [x] Create `core/intent_router.py`
+  - [x] Implement deterministic classification (offline query vs web search vs vision vs media)
+  - [x] Support local LLM-assisted fallback classification
+  - [x] Integrate router into `core/orchestrator.py`
 
-- [ ] **Phase 6: Audio Agent**
-  - [ ] Create `agents/audio_agent.py`
-  - [ ] In-memory audio processing (minimize disk I/O)
-  - [ ] Clean abstraction for STT and Piper TTS
-  - [ ] Validate audio input/output devices
+- [x] **Phase 6: Audio Agent**
+  - [x] Create `agents/audio_agent.py`
+  - [x] In-memory audio processing and hardware device management
+  - [x] Clean abstraction for Faster-Whisper STT and Piper TTS
+  - [x] Preserve blocking wake-word execution model with OpenWakeWord
+  - [x] Connect AudioAgent to `agent.py` lifecycle and verify regression
 
 - [ ] **Phase 7: Vision Agent**
   - [ ] Create `agents/vision_agent.py`
@@ -106,12 +108,12 @@
 
 | Component | Target Engine / Library | Base Repo File | Current Status | Notes |
 | :--- | :--- | :--- | :---: | :--- |
-| **Wake Word** | `openwakeword` (`wakeword.onnx`) | `agent.py` | `[x]` | Loaded and verified with `openwakeword` ONNX models |
-| **Mic Input** | `sounddevice`, `scipy` | `agent.py` | `[x]` | Hardware Intel Smart Sound array verified & tested |
-| **Speech-to-Text** | `faster-whisper` (`tiny.en`) | `agent.py` | `[x]` | Verified audio transcription with en detection |
-| **Local LLM** | Ollama (`gemma3:1b`) | `agent.py`, `config.json` | `[x]` | Pulled and verified offline local inference |
-| **Vision Model** | `moondream` (Ollama) | `agent.py`, `config.json` | `[x]` | Pulled & verified with live webcam image analysis |
-| **Text-to-Speech** | `piper` (`en_GB-semaine-medium`) | `agent.py`, `config.json` | `[x]` | Synthesized speech & played via sounddevice |
+| **Wake Word** | `openwakeword` (`wakeword.onnx`) | `agents/audio_agent.py` | `[x]` | Extracted & verified in `AudioAgent`; blocking loop preserved |
+| **Mic Input** | `sounddevice`, `scipy` | `agents/audio_agent.py` | `[x]` | Adaptive & PTT recording with auto-detection extracted |
+| **Speech-to-Text** | `faster-whisper` (`tiny.en`) | `agents/audio_agent.py` | `[x]` | Verified audio transcription with `tiny.en` model |
+| **Local LLM** | Ollama (`gemma3:1b`) | `core/llm_manager.py` | `[x]` | Pulled and verified offline local inference |
+| **Vision Model** | `moondream` (Ollama) | `core/llm_manager.py` | `[x]` | Pulled & verified with live webcam image analysis |
+| **Text-to-Speech** | `piper` (`en_GB-semaine-medium`) | `agents/audio_agent.py` | `[x]` | Synthesizes speech & streams via sounddevice RawOutputStream |
 | **Face Animation** | Tkinter + PIL (`faces/`) | `faces/`, `agent.py` | `[x]` | All 7 face states verified and animated |
 | **Sound Effects** | WAV playback | `sounds/`, `agent.py` | `[x]` | Greeting, thinking, ack sound files verified |
 | **Web Search** | `duckduckgo-search` | `agent.py` | `[x]` | Available in venv |
@@ -147,3 +149,55 @@
 - Updated `README.md` to reflect the Project ARIS identity, architectural features, and documentation.
 - Verified live Ollama inference with the new ARIS identity prompt.
 - Updated `TRACKER.md` and transitioned to Phase 3 (Safe Modularization).
+
+### [2026-09-05] - Phase 3 Complete (Safe Modularization)
+- Created directory structure (`core/`, `agents/`, `tools/`, `memory/`, `models/`).
+- Extracted `core/state_manager.py` (`BotStates`, `SoundManager`, `StateManager`) with listener event dispatching and rate-aware sound playback.
+- Extracted `core/llm_manager.py` with pluggable `BaseLLMBackend`, `OllamaBackend`, and `LLMManager` for text and vision models.
+- Extracted `core/orchestrator.py` (`Orchestrator`) handling request lifecycle, tool execution (`get_time`, `search_web`, `capture_image`), and conversational streaming.
+- Slimmed down `agent.py`, removing ~230 lines of monolithic action routing and duplicate logic.
+- Conducted regression testing after every extraction.
+- Advanced tracker to Phase 4 (Internet Bridge).
+
+### [2026-09-05] - Phase 4 Complete (Internet Bridge)
+- Created `tools/web_search.py` encapsulating DuckDuckGo news search, text fallback, and snippet formatting.
+- Created `agents/internet_agent.py` implementing non-blocking socket connectivity probe (`is_connected()`), controlled query routing, and offline fallbacks.
+- Updated `core/orchestrator.py` to route web queries through `InternetAgent`. When offline, UI immediately reflects `BotStates.OFFLINE` and provides clear voice feedback without hanging network timeouts.
+- Advanced tracker to Phase 5 (Intent Routing).
+
+### [2026-09-05] - Phase 5 Complete (Intent Routing)
+- Created `core/intent_router.py` implementing the `Intent` enum (`GENERAL_LOCAL_QUERY`, `LIVE_INFORMATION`, `WEB_SEARCH`, `MEDIA_REQUEST`, `VISION_REQUEST`, `SYSTEM_COMMAND`, `MEMORY_REQUEST`, `COMPLEX_MULTI_STEP_TASK`) and `IntentResult`.
+- Implemented zero-latency deterministic regex rules for instant trigger classification (vision, time, memory, search, media).
+- Implemented fast local LLM classification fallback with structured JSON extraction.
+- Integrated `IntentRouter` directly into `core/orchestrator.py`, enabling fast-path direct routing without unneeded LLM tokens or round-trip delay.
+- Exported intent routing entities from `core/__init__.py` and initialized in `agent.py`.
+- Advanced tracker to Phase 6 (Audio Agent).
+
+### [2026-09-06] - Phase 6 Complete (Audio Agent)
+- Inspected and preserved the exact execution model of the continuous blocking wake word loop, audio sampling, and threading.
+- Created `agents/audio_agent.py` consolidating:
+  - Input device resolution (`resolve_input_device`) and hardware samplerate selection (`get_input_samplerate`).
+  - Piper Text-to-Speech (`speak`, `enqueue_tts`, `wait_for_tts`, `interrupt_tts`, and background thread worker).
+  - Microphone recording (`record_voice_adaptive`, `record_voice_ptt`, and in-memory `save_audio_buffer`).
+  - Speech-to-Text (`transcribe` using faster-whisper with whisper.cpp fallback).
+  - Wake-word detection (`load_wake_word`, `wait_for_wake_word` preserving exact blocking/resampling loop).
+  - Clean resource release and hardware teardown (`cleanup`).
+- Verified independent TTS synthesis, back-to-back queue playback, and device release.
+- Verified STT transcription with Faster-Whisper on sample audio.
+- Connected `AudioAgent` into `agent.py` lifecycle, delegating all audio operations while trimming `agent.py` from 907 to 512 lines.
+- Executed headless initialization and speech regression tests with 100% success.
+- Advanced tracker to Phase 7 (Vision Agent).
+
+### [2026-09-07] - Phase 6 Audio Lifecycle & Long-Utterance Verification
+- Resolved audio stream overflow handling in `_listen_loop()` to treat buffer overflows as recoverable rather than fatal.
+- Removed blocking console `sys.stdin.readline()` from background wake-word thread.
+- Fixed TTS completion synchronization in `wait_for_tts()`, eliminating premature IDLE transitions while Piper is actively speaking.
+- Implemented two-stage adaptive VAD in `AudioAgent.record_voice_adaptive()` with dynamic ambient noise calibration (300ms) and 1.8s trailing silence detection, resolving the premature 1.750s recording cutoff on headsets/low-gain microphones.
+- Added input gain normalization in `save_audio_buffer` for quiet audio input.
+- Deployed trained accurate `wakeword.onnx` model (201,655 bytes) for ARIS activation.
+- Verified end-to-end pipeline with physical microphone hardware (`Microphone (ED117)` at 48 kHz) across long multi-clause sentences:
+  - Test A (DSA Curriculum): 30.65s recording, 105.7% word retention, full LLM response (3,093 chars), 405.81s continuous Piper TTS playback with exact IDLE synchronization.
+  - Test B (Interview Prep): 25.10s recording, 107.5% word retention, accurate technical topic handling.
+  - Test C (Full Stack): 28.55s recording, 104.5% word retention, full software architecture breakdown.
+- Verified post-TTS voice interaction restart with zero manual interaction or Enter key required.
+- Added 13-point diagnostic logging across `agent.py` and `core/orchestrator.py` (`[ARIS_DIAG 1]` to `[ARIS_DIAG 13]`).

@@ -1,0 +1,109 @@
+{
+  "regressions": {
+    "wake_word_loaded": true,
+    "ptt_recording_ok": true,
+    "short_question_routing_ok": true,
+    "specialized_intents": {
+      "vision": "VISION_REQUEST",
+      "media": "GENERAL_LOCAL_QUERY",
+      "web": "LIVE_INFORMATION"
+    },
+    "mic_tts_overlap_protection": true
+  },
+  "test_A": {
+    "test_id": "A",
+    "label": "Test A (DSA Learning Path)",
+    "original_sentence": "I am a computer science student and I already know Java. I want to learn data structures and algorithms for software engineering interviews. Please tell me where I should start, which topics I should learn first, how much time I should spend practicing every day, and what kind of problems I should solve.",
+    "wav_duration_sec": 30.65,
+    "samplerate_hz": 48000,
+    "faster_whisper_transcript": "I am a computer science student, I am already going to say I want to learn data structures  and algorithm for the software engineering interview, please tell me where I should  start which topics I should learn but how much time I should spend a faculty every day  and what kind of problem I should solve.",
+    "stt_transcribe_time_sec": 4.04,
+    "is_truncated": false,
+    "word_retention_ratio": 1.057,
+    "missing_words_sample": [
+      "know",
+      "java",
+      "algorithms",
+      "interviews",
+      "first",
+      "practicing",
+      "problems"
+    ],
+    "orchestrator_text": "I am a computer science student, I am already going to say I want to learn data structures  and algorithm for the software engineering interview, please tell me where I should  start which topics I should learn but how much time I should spend a faculty every day  and what kind of problem I should solve.",
+    "intent_classification": "GENERAL_LOCAL_QUERY",
+    "intent_confidence": 0.75,
+    "llm_prompt_text": "I am a computer science student, I am already going to say I want to learn data structures  and algorithm for the software engineering interview, please tell me where I should  start which topics I should learn but how much time I should spend a faculty every day  and what kind of problem I should solve.",
+    "llm_response_text": "Okay, let\u2019s get you started on your data structure and algorithm focus for your Software Engineering interview prep. Here\u2019s a breakdown, considering your learning goals:\n\n**1. Topic Focus \u2013 Start with the Core**\n\n*   **Arrays:** Fundamental data structures for storing collections of elements. Understand basic operations (access, insertion, deletion).\n*   **Linked Lists:** Understand dynamic data structures - how to traverse and add nodes.  Good for handling insertions/deletions.\n*   **Stacks and Queues:** Essential for understanding algorithms that involve processing elements in a specific order.\n*   **Trees:**  Binary Trees, Binary Search Trees, and especially how to identify and use Tree-based algorithms.  This is often heavily tested.\n*   **Graphs:** Basic graph theory \u2013 nodes, edges, paths, cycles.  Understanding how to analyze and represent them.\n\n**2. Time Commitment - 10-15 hours a week is a good starting point.**\n\n*   **Initial Study (1-2 weeks):** Focus on understanding the *concepts* \u2013 why these data structures/algorithms are useful. Don't dive too deep initially.\n*   **Ongoing Learning (5-7 hours/week):**  Dedicate time consistently.\n*   **Practice Problems (3-5 hours/week):** This is *the* most crucial part. \n\n**3. Problem Solving & Exercises -**\n\n*   **LeetCode/HackerRank:**  Start with the \"Easy\" to \"Medium\" problems. Focus on *understanding* the solution before just getting the code working.\n*   **Walkthroughs:**  *Always* read the solutions provided in the problem description *before* you start coding. This helps you catch logical errors.\n*   **Problem-Focused Practice:** Don\u2019t just passively read; actively work through several problems from each topic.  Try to apply the concepts to new, slightly modified problems.\n*   **Small Projects:**  If possible, build a very simple project using one of the data structures/algorithms you're learning. (e.g., a simple linked list, a basic array search).\n\n**4.  Suggested Resources**\n\n*   **[LeetCode](https://leetcode.com/)** - Excellent for structured problem-solving. Focus on the \"Easy\" to \"Medium\" levels initially.\n*   **[HackerRank](https://www.hackerrank.com/)** - Good for more advanced problems and visualizations.\n*   **[Khan Academy](https://www.khanacademy.org/)** \u2013 Offers a solid introduction to data structures.\n*   **[StudyDojo](https://www.study-dojo.com/)** - Offers free content and good tutorials.\n\n**5.  Faculty Suggestions:**\n\n*   **Focus on Algorithm Design:**  Understand how to break down complex problems into smaller, manageable steps.\n*   **Time Complexity & Space Complexity:** These are crucial for interview success!  Learn how to estimate the time and memory needed for different approaches.\n*   **Implementations, not just Concepts:**  The *ability* to actually code and debug is critical.\n\nTo help me tailor recommendations further, could you tell me:\n\n*   **What\u2019s your current knowledge level?** (e.g., absolute beginner, some basic knowledge)?\n*   **Are there any specific areas you're particularly keen on learning?** (e.g., specific data structures, graph algorithms)?",
+    "llm_time_sec": 18.03,
+    "quality_assessment": "correct/useful",
+    "addresses_question": true,
+    "tts_verification": {
+      "total_chars": 3093,
+      "tts_chunks_count": 45,
+      "tts_playback_duration_sec": 405.81,
+      "state_before": "warmup",
+      "state_during": "speaking",
+      "state_after": "idle",
+      "premature_return": false,
+      "idle_transition_correct": true,
+      "wake_word_resumed": true
+    }
+  },
+  "test_B": {
+    "test_id": "B",
+    "label": "Test B (Technical Interview Prep)",
+    "original_sentence": "I am preparing for technical interviews and I want to improve my programming skills. I already understand basic Java syntax, but I am confused about arrays, linked lists, recursion, trees, graphs, dynamic programming, and how I should practice problems efficiently.",
+    "rec_duration_sec": 25.96,
+    "wav_duration_sec": 25.1,
+    "samplerate_hz": 48000,
+    "faster_whisper_transcript": "I am preparing for the technical interview and I want to improve my programming skills.  I already understand the basics Java syntax but I am confused about the array linked list  recursion, tree, graph, dynamic programming and how I should practice problems efficiently.",
+    "stt_transcribe_time_sec": 2.66,
+    "is_truncated": false,
+    "word_retention_ratio": 1.075,
+    "missing_words_sample": [
+      "interviews",
+      "basic",
+      "arrays",
+      "lists",
+      "trees",
+      "graphs"
+    ],
+    "orchestrator_text": "I am preparing for the technical interview and I want to improve my programming skills.  I already understand the basics Java syntax but I am confused about the array linked list  recursion, tree, graph, dynamic programming and how I should practice problems efficiently.",
+    "intent_classification": "GENERAL_LOCAL_QUERY",
+    "intent_confidence": 0.75,
+    "llm_prompt_text": "I am preparing for the technical interview and I want to improve my programming skills.  I already understand the basics Java syntax but I am confused about the array linked list  recursion, tree, graph, dynamic programming and how I should practice problems efficiently.",
+    "llm_response_text": "Alright, let\u2019s tackle those topics! Here\u2019s a breakdown to help you sharpen your understanding:\n\n1. **Arrays and Linked Lists:**  Arrays are sequential storage. Linked lists excel when you need frequent insertions and deletions. Start with simple examples \u2013 create a linked list, traverse it, and manage a single node.\n\n2. **Recursion:**  Recursion breaks a problem into smaller, similar subproblems. Think of it like a set of Russian dolls \u2013 each doll contains a smaller version of the original.  **Don\u2019t overuse it.**  Focus on recursion for problems like finding the shortest path in a tree or calculating Fibonacci numbers.\n\n3. **Trees:** Trees are hierarchical data structures.  A basic binary tree is a good starting point. Understanding node properties (root, children, data) is crucial.\n\n4. **Graphs:** Graphs are collections of nodes (vertices) connected by edges. You\u2019ll need to understand graph traversal algorithms (depth-first search, breadth-first search).\n\n5. **Dynamic Programming:**  This is all about optimizing solutions to problems by breaking them into smaller, overlapping subproblems. It\u2019s a powerful technique for problems like finding the maximum path sum or Fibonacci sequence.  Understand the core concepts: optimal substructure, overlapping subproblems, and optimality.\n\n6. **Practice Efficiently:**\n   * **Start with small problems:**  Solve simple exercises on coding platforms like HackerRank, LeetCode (easy problems initially) or Codewars.\n   * **Focus on understanding the *why*:** Don't just *do* the exercises; think about the underlying reasoning behind each step.\n   * **Don\u2019t get bogged down:** Step back and re-evaluate your logic if you get stuck.\n\n**Resources:**\n\n* **TutorialsPoint:** [https://www.tutorialspoint.com/linked_list/index.htm](https://www.tutorialspoint.com/linked_list/index.htm)\n* **GeeksforGeeks:** [https://www.geeksforgeeks.org/linked-list-explained/](https://www.geeksforgeeks.org/linked-list-explained/)\n* **LeetCode:** [https://www.leetcode.com/](https://www.leetcode.com/). Focus on easy problems.\n\nTo give you more tailored advice, could you tell me:\n\n*   **Which specific areas are you finding most challenging?** (e.g., recursion, trees, graph algorithms, dynamic programming?)",
+    "llm_time_sec": 10.6,
+    "quality_assessment": "correct/useful",
+    "addresses_question": true
+  },
+  "test_C": {
+    "test_id": "C",
+    "label": "Test C (Full Stack Architecture)",
+    "original_sentence": "I want to build a full stack application using a Python backend and a React frontend. Please explain the main architectural layers, how authentication and authorization should work, how the frontend should communicate with the API, and what database design practices I should follow.",
+    "rec_duration_sec": 29.29,
+    "wav_duration_sec": 28.55,
+    "samplerate_hz": 48000,
+    "faster_whisper_transcript": "I want to build a full stock application, full stack application using Python backend, and  react-threaded.  Please explain me the main architecture layer, how authentication and authorization should  work, how the front-end should communicate with the API and a world database design practice,  I should follow.",
+    "stt_transcribe_time_sec": 0.72,
+    "is_truncated": false,
+    "word_retention_ratio": 1.045,
+    "missing_words_sample": [
+      "react",
+      "frontend",
+      "architectural",
+      "layers",
+      "frontend",
+      "what",
+      "practices"
+    ],
+    "orchestrator_text": "I want to build a full stock application, full stack application using Python backend, and  react-threaded.  Please explain me the main architecture layer, how authentication and authorization should  work, how the front-end should communicate with the API and a world database design practice,  I should follow.",
+    "intent_classification": "GENERAL_LOCAL_QUERY",
+    "intent_confidence": 0.75,
+    "llm_prompt_text": "I want to build a full stock application, full stack application using Python backend, and  react-threaded.  Please explain me the main architecture layer, how authentication and authorization should  work, how the front-end should communicate with the API and a world database design practice,  I should follow.",
+    "llm_response_text": "Okay, let's outline a design for your full-stack stock trading application using Python backend, React-Threaded, and a world database. This design aims for modularity, scalability, and security.\n\n**1. Main Architecture Layer \u2013 The Core Components**\n\n*   **Backend (Python with Flask/Django):**\n    *   **API Layer:**  Handle requests from the frontend.  We'll use Flask or Django for a robust, scalable API.\n    *   **Data Layer:**  Database interaction \u2013  World database (explained below) will be the primary data source.\n    *   **Business Logic Layer:**  This layer contains the core stock trading functionalities (trading, data retrieval, risk assessment).\n    *   **Authentication/Authorization Service:** Handles user authentication, authorization, and role management.\n*   **Frontend (React-Threaded):**  Build the user interface for interacting with the backend.\n*   **World Database:** A persistent storage for the stock market data.\n\n**2. Authentication & Authorization - The Foundation**\n\n*   **Mechanism:**  We'll use a combination of:\n    *   **JWT (JSON Web Tokens):**  For authentication \u2013 each user gets a unique token after successful login.\n    *   **Role-Based Access Control (RBAC):** Define roles (e.g., \u201cAdministrator,\u201d \u201cTrader,\u201d \u201cData Analyst\u201d). Users will be assigned roles, and the backend will enforce permissions based on those roles.\n*   **Implementation:**\n    *   **User Registration:**  Secure registration and onboarding process.\n    *   **Login:**  Validates JWT tokens.\n    *   **Authorization:**  Checks the token\u2019s assigned roles before allowing access to specific API endpoints or data. \n    *   **Multi-Factor Authentication (Optional):** For increased security.\n*   **Security Best Practices:**\n    *   Protect API keys. \n    *   Input Validation:  Strictly validate all user input to prevent vulnerabilities (SQL injection, XSS, etc.).\n\n**3. Front-End Communication - React-Threaded**\n\n*   **React-Threaded:** This provides a simple, declarative way to build a UI that communicates with your backend. It abstracts away complexity, making it easier to manage data flow.\n*   **Data Flow:**\n    1.  **API Requests:** The React frontend sends requests to your backend via the API layer.\n    2.  **Data Fetching:**  The backend returns data to the frontend.\n    3.  **Update/Display:** The frontend updates based on the backend's response.\n*   **Types of Data:**  The frontend will primarily display stock prices, charts, and other relevant information.\n\n**4. World Database Design \u2013  A Simplified Approach**\n\n*   **Schema:**  Start with a minimal schema \u2013 consider a simplified structure for initial development:\n    *   **Stocks:**  (ID, Name, Symbol, Price, Open, High, Low, Close, Volume)\n    *   **Users:** (ID, Username, Password, Roles)\n    *   **Orders:** (OrderID, Timestamp, Account, Stock, Quantity, Price,  TransactionType)\n    *   **Trades:** (TradeID, Timestamp, Stock, Amount, TransactionType, User)\n*   **Data Storage:**  Using a database such as SQLite or PostgreSQL will be essential.\n*   **Key Considerations:**\n    *   **Consistency:** Ensure data integrity and reliable transactions.\n    *   **Scalability:** Design the database so it can handle increasing data volume.\n\n**5. Additional Considerations & Technologies**\n\n*   **Backend Framework:** Flask or Django \u2013 choose based on your team's familiarity.\n*   **Database:** PostgreSQL, MySQL, or SQLite \u2013  select based on scalability and data requirements.\n*   **Web Framework:** React-Threaded \u2013 for efficient UI management.\n*   **Security:**  OWASP principles \u2013 implement security measures throughout the application.\n\nLet's start with the basic architecture layer.  Could you tell me:\n\n1.  What is the *primary* user goal of your application?  (e.g., trading, research, data visualization)\n2.  Do you have a preference for a particular database technology?",
+    "llm_time_sec": 7.29,
+    "quality_assessment": "correct/useful",
+    "addresses_question": true
+  }
+}

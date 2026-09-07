@@ -1,0 +1,288 @@
+"""ARIS Orchestrator — Central Coordination Layer.
+
+Coordinates request routing, local LLM execution, tool dispatching,
+and speech/display response pipelines.
+"""
+
+import datetime
+import json
+import os
+import re
+from core.state_manager import BotStates, StateManager
+from core.llm_manager import LLMManager
+from core.intent_router import Intent, IntentRouter, IntentResult
+from agents.internet_agent import InternetAgent
+
+
+VALID_TOOLS = {"get_time", "search_web", "capture_image"}
+
+ALIASES = {
+    "google": "search_web",
+    "browser": "search_web",
+    "news": "search_web",
+    "search_news": "search_web",
+    "look": "capture_image",
+    "see": "capture_image",
+    "check_time": "get_time",
+}
+
+
+class Orchestrator:
+    """Central coordination layer for ARIS."""
+
+    def __init__(
+        self,
+        state_manager: StateManager,
+        llm_manager: LLMManager,
+        system_prompt: str,
+        internet_agent: InternetAgent = None,
+        intent_router: IntentRouter = None,
+        tts_enqueue_callback=None,
+        stream_text_callback=None,
+        camera_callback=None,
+    ):
+        self.state_manager = state_manager
+        self.llm_manager = llm_manager
+        self.system_prompt = system_prompt
+        self.internet_agent = internet_agent or InternetAgent()
+        self.intent_router = intent_router or IntentRouter(llm_manager=self.llm_manager)
+        self.tts_enqueue_callback = tts_enqueue_callback
+        self.stream_text_callback = stream_text_callback
+        self.camera_callback = camera_callback
+
+        self.session_memory = []
+        self.permanent_memory = [{"role": "system", "content": self.system_prompt}]
+
+    def extract_action(self, text: str) -> dict | None:
+        """Extract JSON action object from model response text."""
+        try:
+            match = re.search(r"\{.*\}", text, re.DOTALL)
+            if match:
+                return json.loads(match.group(0))
+        except Exception:
+            pass
+        return None
+
+    def execute_action(self, action_data: dict) -> str | None:
+        """Execute a recognized tool action and return the result string."""
+        raw_action = action_data.get("action", "").lower().strip()
+        value = action_data.get("value") or action_data.get("query")
+
+        action = ALIASES.get(raw_action, raw_action)
+        print(f"[ORCHESTRATOR] Action: {raw_action} -> {action}", flush=True)
+
+        if action not in VALID_TOOLS:
+            if value and isinstance(value, str) and len(value.split()) > 1:
+                return f"CHAT_FALLBACK::{value}"
+            return "INVALID_ACTION"
+
+        if action == "get_time":
+            now = datetime.datetime.now().strftime("%I:%M %p")
+            return f"The current time is {now}."
+
+        elif action == "search_web":
+            self.state_manager.set_state(BotStates.SEARCHING, f"Searching for: {value}...")
+            search_res = self.internet_agent.search(value)
+            status = search_res.get("status")
+
+            if status == "offline":
+                self.state_manager.set_state(BotStates.OFFLINE, "Offline")
+                return "SEARCH_OFFLINE"
+            elif status == "empty":
+                return "SEARCH_EMPTY"
+            elif status == "error":
+                return "SEARCH_ERROR"
+            return search_res.get("summary", "")
+
+        elif action == "capture_image":
+            return "IMAGE_CAPTURE_TRIGGERED"
+
+        return None
+
+    def reset_memory(self):
+        """Reset conversation session memory."""
+        self.session_memory = []
+        self.permanent_memory = [{"role": "system", "content": self.system_prompt}]
+
+    def handle_request(self, text: str, img_path: str = None, is_interrupted_func=None):
+        """Coordinate LLM reasoning, state updates, tool dispatch, and speech synthesis."""
+        # 1. Classify User Intent
+        intent_result = self.intent_router.classify(text, img_path=img_path)
+        print(
+            f"[ARIS_DIAG 7] Intent classification: {intent_result.intent.value} "
+            f"({intent_result.classification_method}, confidence={intent_result.confidence})",
+            flush=True,
+        )
+        print(f"[ARIS_DIAG 8] Text passed to the LLM: '{text}'", flush=True)
+
+        # 2. Fast-Path Handling for Specialized Intents
+        if intent_result.intent == Intent.MEMORY_REQUEST:
+            lower = text.lower()
+            if any(k in lower for k in ("forget", "reset", "wipe", "clear")):
+                self.reset_memory()
+                self._speak_and_record("Okay, I have wiped our conversation memory.", img_path)
+                return
+
+        elif intent_result.intent == Intent.SYSTEM_COMMAND:
+            lower = text.lower()
+            if "time" in lower:
+                now = datetime.datetime.now().strftime("%I:%M %p")
+                self._speak_and_record(f"The current time is {now}.", img_path)
+                return
+
+        elif intent_result.intent == Intent.VISION_REQUEST and not img_path:
+            # User asked vision query without camera frame attached -> trigger camera capture
+            if self.camera_callback:
+                new_img = self.camera_callback()
+                if new_img:
+                    self.handle_request(text, img_path=new_img, is_interrupted_func=is_interrupted_func)
+                    return
+                else:
+                    self._speak_and_record("I tried to access the camera, but could not capture a frame.", None)
+                    return
+
+        elif intent_result.intent in (Intent.WEB_SEARCH, Intent.LIVE_INFORMATION):
+            # Fast-path web search without LLM action prompt delay
+            query = intent_result.entity or text
+            search_result = self.execute_action({"action": "search_web", "value": query})
+            if search_result == "SEARCH_OFFLINE":
+                self._speak_and_record("I cannot search the web because I am offline.", img_path)
+                return
+            elif search_result == "SEARCH_EMPTY":
+                self._speak_and_record("I searched, but I could not find any information about that.", img_path)
+                return
+            elif search_result == "SEARCH_ERROR":
+                self._speak_and_record("I cannot reach the internet right now.", img_path)
+                return
+            elif search_result:
+                summary_prompt = [
+                    {"role": "system", "content": "Summarize this result in one concise sentence."},
+                    {"role": "user", "content": f"RESULT: {search_result}\nUser Question: {text}"},
+                ]
+                self.state_manager.set_state(BotStates.THINKING, "Reading search results...")
+                self.state_manager.sound_manager.start_thinking_sound_loop()
+
+                target_model = self.llm_manager.text_model
+                final_text = self.llm_manager.chat(summary_prompt, model=target_model)
+                self.state_manager.sound_manager.stop_thinking_sound_loop()
+                self._speak_and_record(final_text, img_path)
+                return
+
+        elif intent_result.intent == Intent.MEDIA_REQUEST:
+            self._speak_and_record(
+                f"Media Agent will be available in Phase 8. You requested: {intent_result.entity or text}.",
+                img_path,
+            )
+            return
+
+        # 3. Standard Local LLM Reasoning & Streaming Path (General query, Vision with image, or Fallback)
+
+        target_model = self.llm_manager.vision_model if img_path else self.llm_manager.text_model
+        self.state_manager.set_state(BotStates.THINKING, "ARIS thinking...", cam_path=img_path)
+        self.state_manager.sound_manager.start_thinking_sound_loop()
+
+        messages = []
+        if img_path:
+            messages = [{"role": "user", "content": text, "images": [img_path]}]
+        else:
+            messages = self.permanent_memory + self.session_memory + [{"role": "user", "content": text}]
+
+        full_response = ""
+        sentence_buffer = ""
+        is_action_mode = False
+
+        try:
+            stream = self.llm_manager.chat_stream(messages, model=target_model)
+
+            for chunk in stream:
+                if is_interrupted_func and is_interrupted_func():
+                    break
+                content = chunk["message"]["content"]
+                full_response += content
+
+                if '{"' in content or "action:" in content.lower():
+                    is_action_mode = True
+                    self.state_manager.sound_manager.stop_thinking_sound_loop()
+                    continue
+
+                if is_action_mode:
+                    continue
+
+                self.state_manager.sound_manager.stop_thinking_sound_loop()
+                if self.state_manager.current_state != BotStates.SPEAKING:
+                    self.state_manager.set_state(BotStates.SPEAKING, "Speaking...", cam_path=img_path)
+                    if self.stream_text_callback:
+                        self.stream_text_callback("ARIS: ", newline=False)
+
+                if self.stream_text_callback:
+                    self.stream_text_callback(content, newline=False)
+
+                sentence_buffer += content
+                if any(punct in content for punct in ".!?\n"):
+                    clean = sentence_buffer.strip()
+                    if clean and re.search(r"[a-zA-Z0-9]", clean):
+                        if self.tts_enqueue_callback:
+                            self.tts_enqueue_callback(clean)
+                    sentence_buffer = ""
+
+            # Handle action tools
+            if is_action_mode:
+                action_data = self.extract_action(full_response)
+                if action_data:
+                    tool_result = self.execute_action(action_data)
+
+                    if tool_result and tool_result.startswith("CHAT_FALLBACK::"):
+                        chat_text = tool_result.split("::", 1)[1]
+                        self._speak_and_record(chat_text, img_path)
+                        return
+
+                    if tool_result == "IMAGE_CAPTURE_TRIGGERED":
+                        if self.camera_callback:
+                            new_img = self.camera_callback()
+                            if new_img:
+                                self.handle_request(text, img_path=new_img, is_interrupted_func=is_interrupted_func)
+                                return
+
+                    elif tool_result == "INVALID_ACTION":
+                        self._speak_and_record("I am not sure how to do that.", img_path)
+
+                    elif tool_result == "SEARCH_OFFLINE":
+                        self._speak_and_record("I cannot search the web because I am offline.", img_path)
+
+                    elif tool_result == "SEARCH_EMPTY":
+                        self._speak_and_record("I searched, but I couldn't find any news about that.", img_path)
+
+                    elif tool_result == "SEARCH_ERROR":
+                        self._speak_and_record("I cannot reach the internet right now.", img_path)
+
+                    elif tool_result:
+                        summary_prompt = [
+                            {"role": "system", "content": "Summarize this result in one short sentence."},
+                            {"role": "user", "content": f"RESULT: {tool_result}\nUser Question: {text}"},
+                        ]
+                        self.state_manager.set_state(BotStates.THINKING, "Reading...")
+                        self.state_manager.sound_manager.start_thinking_sound_loop()
+
+                        final_text = self.llm_manager.chat(summary_prompt, model=target_model)
+                        self.state_manager.sound_manager.stop_thinking_sound_loop()
+                        self._speak_and_record(final_text, img_path)
+            else:
+                if self.stream_text_callback:
+                    self.stream_text_callback("", newline=True)
+                print(f"[ARIS_DIAG 9] Full LLM response ({len(full_response)} chars):\n{full_response}\n", flush=True)
+                self.session_memory.append({"role": "assistant", "content": full_response})
+
+        except Exception as e:
+            print(f"[ORCHESTRATOR ERROR] {e}", flush=True)
+            self.state_manager.set_state(BotStates.ERROR, "Brain Freeze!")
+
+    def _speak_and_record(self, text: str, img_path: str = None):
+        """Helper to send a message to TTS, screen, and session memory."""
+        self.state_manager.sound_manager.stop_thinking_sound_loop()
+        self.state_manager.set_state(BotStates.SPEAKING, "Speaking...", cam_path=img_path)
+        if self.stream_text_callback:
+            self.stream_text_callback("ARIS: ", newline=False)
+            self.stream_text_callback(text, newline=True)
+        if self.tts_enqueue_callback:
+            self.tts_enqueue_callback(text)
+        self.session_memory.append({"role": "assistant", "content": text})
