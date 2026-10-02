@@ -98,18 +98,35 @@ python agent.py
 
 ## 📂 Configuration (`config.json`)
 
-You can modify the hardware behavior and personality in `config.json`. The `agent.py` script creates this on the first run if it doesn't exist, but you can create it manually:
+You can modify the hardware behavior, personality, and search API keys in `config.json`. The `agent.py` script creates this on the first run if it doesn't exist, but you can create it manually:
 
 ```json
 {
+    "assistant_name": "ARIS",
+    "full_name": "Artificial Responsive Intelligence System",
     "text_model": "gemma3:1b",
     "vision_model": "moondream",
     "voice_model": "piper/en_GB-semaine-medium.onnx",
     "chat_memory": true,
     "camera_rotation": 0,
-    "system_prompt_extras": "You are a helpful robot assistant. Keep responses short and cute."
+    "system_prompt_extras": "",
+    "tavily_api_key": "YOUR_TAVILY_API_KEY",
+    "brave_api_key": ""
 }
 ```
+
+---
+
+## 🌐 Real-Time Web Search (Powered by Tavily)
+
+ARIS uses **Tavily AI Search** as its primary real-time search engine, tailored specifically for AI agents and Raspberry Pi deployment:
+* **Raspberry Pi Optimized**: Offloads scraping and extraction to Tavily's cloud API, saving CPU and RAM on the Pi.
+* **Agent-Ready**: Delivers direct answers and concise factual summaries, helping small models (`gemma3:1b`) speak accurate, up-to-date facts without hallucinating.
+* **Automatic Fallback**: If no API key is provided, ARIS automatically falls back to an embedded keyless search engine (`ddgs`), ensuring search never fails.
+
+To configure Tavily:
+1. Get a free API key at [tavily.com](https://tavily.com) (1,000 free searches/month).
+2. Set `"tavily_api_key": "tvly-..."` in `config.json` or set `export TAVILY_API_KEY="tvly-..."` in your environment.
 
 ---
 

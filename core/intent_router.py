@@ -5,7 +5,7 @@ system, memory, or complex multi-step task intents.
 Adheres to the core ARIS principle: 'Local by Default, Internet When Necessary'.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import json
 import re
@@ -37,7 +37,7 @@ INTENT_METADATA = {
     Intent.WEB_SEARCH: {
         "target_handler": "internet_agent",
         "requires_internet": True,
-        "description": "Explicit web queries, Google/DuckDuckGo searches, internet lookups.",
+        "description": "Explicit web queries, Brave/Google searches, internet lookups.",
     },
     Intent.MEDIA_REQUEST: {
         "target_handler": "media_agent",
@@ -75,6 +75,9 @@ class IntentResult:
     target_handler: str = "local_llm"
     requires_internet: bool = False
     classification_method: str = "deterministic"
+    sub_intents: list[Intent] = field(default_factory=list)
+    actions_needed: list[dict] = field(default_factory=list)
+    is_compound: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -84,6 +87,9 @@ class IntentResult:
             "target_handler": self.target_handler,
             "requires_internet": self.requires_internet,
             "classification_method": self.classification_method,
+            "sub_intents": [i.value for i in self.sub_intents],
+            "actions_needed": self.actions_needed,
+            "is_compound": self.is_compound,
         }
 
 
@@ -103,7 +109,7 @@ class IntentRouter:
     ]
 
     SYSTEM_PATTERNS = [
-        r"\b(what time is it|current time|what is the time|tell me the time|check time)\b",
+        r"\b(what time is it|current time|what is the time|tell me the time|check time|with time)\b",
         r"\b(battery level|battery status|system status|shutdown system|power off)\b",
     ]
 
@@ -114,13 +120,18 @@ class IntentRouter:
     ]
 
     SEARCH_PATTERNS = [
-        r"\b(search (the )?web for|search for|search online for|look up on the web|google)\b",
-        r"\b(browse the internet for|search duckduckgo for)\b",
+        r"\b(search (the )?web for|search for|search online for|look up on the web|google|brave search)\b",
+        r"\b(browse the internet for|search duckduckgo for|search brave for)\b",
     ]
 
     LIVE_PATTERNS = [
-        r"\b(what('s| is) the weather|weather today|weather forecast|temperature outside)\b",
-        r"\b(latest news|today's news|breaking news|current stock price|who won the game)\b",
+        r"\b(weather|temperature|weather forecast|weather today|weather of today)\b",
+        r"\b(latest news|today's news|breaking news|news headlines?|who won the game|latest score)\b",
+        r"\b(chief minister|prime minister|president of|governor of|who is (the )?(current )?(chief minister|prime minister|president|governor))\b",
+        r"\b(bit\s*coin|crypto|cryptocurrency|dollar price|dollar rate|rupee rate|exchange rate|stock price|gold price|share price)\b",
+        r"\b((current |market |today'?s )?price of (bit\s*coin|crypto|dollar|gold|stocks?|shares?))\b",
+        r"\b(what is the (dollar|bit\s*coin|crypto|stock) (equal to|worth|price|rate))\b",
+        r"\b(what is the (current |present )?(bit\s*coin|dollar|crypto|gold) price)\b",
     ]
 
     COMPLEX_PATTERNS = [
@@ -130,6 +141,68 @@ class IntentRouter:
 
     def __init__(self, llm_manager=None):
         self.llm_manager = llm_manager
+
+    def _detect_compound_query(self, text: str) -> Optional[IntentResult]:
+        """Detect multi-intent compound queries containing mixed static/live tasks."""
+        lower = text.lower()
+
+        # Check for presence of multiple intent markers / conjunctions
+        has_conjunction = bool(re.search(r"\b(and|with tell me|also|with the|with)\b", lower))
+        if not has_conjunction:
+            return None
+
+        actions = []
+        sub_intents = []
+
+        # Check for local math / static question
+        has_local_math = bool(re.search(r"\b(\d+\s*[\+\-\*\/]\s*\d+|\d+\s*(plus|minus|times|divided by)\s*\d+)\b", lower))
+        if has_local_math:
+            sub_intents.append(Intent.GENERAL_LOCAL_QUERY)
+
+        # Check for system time request
+        has_time = bool(re.search(r"\b(time|what time is it|current time)\b", lower))
+        if has_time:
+            sub_intents.append(Intent.SYSTEM_COMMAND)
+            actions.append({"action": "get_time"})
+
+        # Check for weather
+        weather_match = re.search(r"\bweather\b", lower)
+        if weather_match:
+            sub_intents.append(Intent.LIVE_INFORMATION)
+            city_match = re.search(r"\bweather\s+(?:in|of|for)?\s*([a-zA-Z]+)", lower)
+            city = city_match.group(1) if city_match and city_match.group(1) not in ("of", "today", "now") else "Bangalore"
+            actions.append({"action": "search_web", "query": f"current weather {city}"})
+
+        # Check for political leader / dignitary
+        cm_match = re.search(r"\b(chief minister|prime minister|president|governor)(?:\s+of\s+([a-zA-Z]+))?", lower)
+        if cm_match:
+            sub_intents.append(Intent.LIVE_INFORMATION)
+            role = cm_match.group(1)
+            location = cm_match.group(2) if cm_match.group(2) else "Karnataka"
+            actions.append({"action": "search_web", "query": f"current {role} of {location}"})
+
+        # Check for financial / crypto / currency
+        fin_match = re.search(r"\b(bitcoin|crypto|dollar|rupee|exchange rate|stock)\b", lower)
+        if fin_match:
+            sub_intents.append(Intent.LIVE_INFORMATION)
+            kw = fin_match.group(1)
+            actions.append({"action": "search_web", "query": f"current {kw} price today"})
+
+        # If more than one intent / action is detected, return compound result!
+        if len(sub_intents) > 1 or len(actions) > 1 or (has_local_math and actions):
+            return IntentResult(
+                intent=Intent.COMPLEX_MULTI_STEP_TASK,
+                confidence=0.92,
+                entity=text,
+                target_handler="task_planner",
+                requires_internet=any(i == Intent.LIVE_INFORMATION for i in sub_intents),
+                classification_method="deterministic_compound",
+                sub_intents=sub_intents,
+                actions_needed=actions,
+                is_compound=True,
+            )
+
+        return None
 
     def classify_deterministic(self, text: str, img_path: Optional[str] = None) -> Optional[IntentResult]:
         """Fast, rule-based classification using regex."""
@@ -146,6 +219,11 @@ class IntentRouter:
                 requires_internet=False,
                 classification_method="deterministic_image_present",
             )
+
+        # 0. Check for compound / multi-intent query first
+        compound_res = self._detect_compound_query(clean_text)
+        if compound_res:
+            return compound_res
 
         # 1. Vision patterns (camera triggers)
         for pattern in self.VISION_PATTERNS:

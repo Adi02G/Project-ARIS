@@ -21,10 +21,44 @@ ALIASES = {
     "browser": "search_web",
     "news": "search_web",
     "search_news": "search_web",
+    "brave": "search_web",
+    "brave_search": "search_web",
     "look": "capture_image",
     "see": "capture_image",
     "check_time": "get_time",
 }
+
+
+def _clean_for_speech(text: str) -> str:
+    """Sanitize text before sending to Piper TTS to ensure natural speech.
+
+    Strips:
+    - Raw JSON and curly braces
+    - Markdown code fences (```json, ```)
+    - URLs (https://..., http://...)
+    - Markdown bolding, bullets, asterisks (*, **, #)
+    - Brackets and technical syntax
+    """
+    if not text:
+        return ""
+    # If text contains raw JSON tool action, suppress it completely
+    if re.search(r"\{\s*[\"']action[\"']\s*:", text):
+        return ""
+    if text.strip().startswith("{") and text.strip().endswith("}"):
+        return ""
+    # Strip markdown code blocks
+    cleaned = re.sub(r"```[\s\S]*?```", "", text)
+    cleaned = re.sub(r"```[a-zA-Z]*", "", cleaned)
+    cleaned = re.sub(r"```", "", cleaned)
+    # Remove URLs so Piper doesn't pronounce 'https colon slash slash...'
+    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    # Remove markdown asterisks, hashes, backticks, brackets
+    cleaned = re.sub(r"[*#`_~\[\]]", " ", cleaned)
+    # Remove bullet markers like - or • at beginning of lines
+    cleaned = re.sub(r"(?:^|\n)\s*[-•]\s*", " ", cleaned)
+    # Clean up multiple spaces
+    cleaned = re.sub(r"[ \t]+", " ", cleaned).strip()
+    return cleaned
 
 
 class Orchestrator:
@@ -74,6 +108,10 @@ class Orchestrator:
         if action not in VALID_TOOLS:
             if value and isinstance(value, str) and len(value.split()) > 1:
                 return f"CHAT_FALLBACK::{value}"
+            for k in ("message", "answer", "response", "text", "content"):
+                v = action_data.get(k)
+                if v and isinstance(v, str) and len(v.split()) > 1:
+                    return f"CHAT_FALLBACK::{v}"
             return "INVALID_ACTION"
 
         if action == "get_time":
@@ -141,6 +179,40 @@ class Orchestrator:
                     self._speak_and_record("I tried to access the camera, but could not capture a frame.", None)
                     return
 
+        elif intent_result.intent == Intent.COMPLEX_MULTI_STEP_TASK and intent_result.is_compound:
+            # Handle multi-intent compound query (e.g. math + weather + CM + time)
+            self.state_manager.set_state(BotStates.THINKING, "Gathering information...", cam_path=img_path)
+            self.state_manager.sound_manager.start_thinking_sound_loop()
+
+            context_items = []
+            for act in intent_result.actions_needed:
+                action_name = act.get("action")
+                val = act.get("value") or act.get("query")
+                res = self.execute_action(act)
+                if res and not res.startswith("SEARCH_"):
+                    context_items.append(f"{val or action_name}: {res}")
+
+            context_str = "\n".join(context_items) if context_items else "No external context available."
+
+            synthesis_prompt = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are ARIS, an intelligent and helpful voice assistant. "
+                        "Answer ALL parts of the user's question completely using your own reasoning, calculations, "
+                        "and the provided real-time context. Speak directly to the user in a short, natural conversational paragraph. "
+                        "Do NOT use bullet points, asterisks, raw URLs, or JSON."
+                    ),
+                },
+                {"role": "user", "content": f"Live Context:\n{context_str}\n\nUser Question: {text}"},
+            ]
+
+            target_model = self.llm_manager.text_model
+            final_text = self.llm_manager.chat(synthesis_prompt, model=target_model)
+            self.state_manager.sound_manager.stop_thinking_sound_loop()
+            self._speak_and_record(final_text, img_path)
+            return
+
         elif intent_result.intent in (Intent.WEB_SEARCH, Intent.LIVE_INFORMATION):
             # Fast-path web search without LLM action prompt delay
             query = intent_result.entity or text
@@ -156,7 +228,15 @@ class Orchestrator:
                 return
             elif search_result:
                 summary_prompt = [
-                    {"role": "system", "content": "Summarize this result in one concise sentence."},
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are ARIS, a helpful voice assistant speaking directly to the user. "
+                            "Using the provided search results, answer the user's question directly and concisely "
+                            "in a natural conversational sentence for speech. "
+                            "Do NOT output markdown bullet points, asterisks, URLs, or JSON."
+                        ),
+                    },
                     {"role": "user", "content": f"RESULT: {search_result}\nUser Question: {text}"},
                 ]
                 self.state_manager.set_state(BotStates.THINKING, "Reading search results...")
@@ -185,7 +265,15 @@ class Orchestrator:
         if img_path:
             messages = [{"role": "user", "content": text, "images": [img_path]}]
         else:
-            messages = self.permanent_memory + self.session_memory + [{"role": "user", "content": text}]
+            if intent_result.intent == Intent.GENERAL_LOCAL_QUERY:
+                local_prompt = (
+                    "You are ARIS, an offline-first multimodal AI assistant. Personality: Helpful, intelligent, concise, responsive. "
+                    "Style: Clear and direct. Short sentences. Friendly and proactive. "
+                    "Answer the user's question directly in natural conversational language. Do NOT output JSON or action tools."
+                )
+                messages = [{"role": "system", "content": local_prompt}] + self.session_memory + [{"role": "user", "content": text}]
+            else:
+                messages = self.permanent_memory + self.session_memory + [{"role": "user", "content": text}]
 
         full_response = ""
         sentence_buffer = ""
@@ -200,7 +288,8 @@ class Orchestrator:
                 content = chunk["message"]["content"]
                 full_response += content
 
-                if '{"' in content or "action:" in content.lower():
+                # Check if full_response has any action or JSON markers
+                if any(m in full_response for m in ['{"action"', "{'action'", '```json', '"action":', "'action':"]):
                     is_action_mode = True
                     self.state_manager.sound_manager.stop_thinking_sound_loop()
                     continue
@@ -219,7 +308,7 @@ class Orchestrator:
 
                 sentence_buffer += content
                 if any(punct in content for punct in ".!?\n"):
-                    clean = sentence_buffer.strip()
+                    clean = _clean_for_speech(sentence_buffer)
                     if clean and re.search(r"[a-zA-Z0-9]", clean):
                         if self.tts_enqueue_callback:
                             self.tts_enqueue_callback(clean)
@@ -257,7 +346,15 @@ class Orchestrator:
 
                     elif tool_result:
                         summary_prompt = [
-                            {"role": "system", "content": "Summarize this result in one short sentence."},
+                            {
+                                "role": "system",
+                                "content": (
+                                    "You are ARIS, a helpful voice assistant speaking directly to the user. "
+                                    "Using the provided tool result, answer the user's question directly in a concise, "
+                                    "conversational sentence for speech. "
+                                    "Do NOT output markdown bullet points, asterisks, URLs, or JSON."
+                                ),
+                            },
                             {"role": "user", "content": f"RESULT: {tool_result}\nUser Question: {text}"},
                         ]
                         self.state_manager.set_state(BotStates.THINKING, "Reading...")
@@ -279,10 +376,15 @@ class Orchestrator:
     def _speak_and_record(self, text: str, img_path: str = None):
         """Helper to send a message to TTS, screen, and session memory."""
         self.state_manager.sound_manager.stop_thinking_sound_loop()
+        clean_text = _clean_for_speech(text)
+        if not clean_text:
+            print(f"[ORCHESTRATOR] Blocked internal JSON or empty text from Piper TTS: '{text}'", flush=True)
+            return
+
         self.state_manager.set_state(BotStates.SPEAKING, "Speaking...", cam_path=img_path)
         if self.stream_text_callback:
             self.stream_text_callback("ARIS: ", newline=False)
-            self.stream_text_callback(text, newline=True)
+            self.stream_text_callback(clean_text, newline=True)
         if self.tts_enqueue_callback:
-            self.tts_enqueue_callback(text)
-        self.session_memory.append({"role": "assistant", "content": text})
+            self.tts_enqueue_callback(clean_text)
+        self.session_memory.append({"role": "assistant", "content": clean_text})

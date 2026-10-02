@@ -1,0 +1,373 @@
+{
+  "pipeline_inspection": {
+    "device_name": "Microphone Array (2- Intel\u00ae Sma",
+    "device_index": 1,
+    "configured_input_device": null,
+    "sample_rate": 44100,
+    "channels": 1,
+    "dtype": "float32 (capture) -> int16 (PCM WAV)",
+    "block_size": 2205,
+    "vad_method": "Two-stage adaptive energy VAD (300ms calibration + trailing silence timeout)",
+    "vad_speech_threshold": "max(0.0018, ambient_rms * 2.2)",
+    "vad_silence_threshold": "max(0.0010, ambient_rms * 1.35)",
+    "silence_timeout_sec": 1.8,
+    "pre_speech_timeout_sec": 6.0,
+    "min_speech_duration_sec": 0.4,
+    "max_recording_duration_sec": 45.0,
+    "preprocessing": "np.nan_to_num",
+    "normalization": "Dynamic gain boost (target peak 0.70, max 8.0x) if peak < 0.35; clipped [-1.0, 1.0]",
+    "noise_suppression": "None in software pipeline",
+    "resampling": "Recorded at 44100 Hz; Faster-Whisper internally resamples to 16000 Hz",
+    "whisper_input": "Saved 16-bit PCM WAV (44100 Hz mono), vad_filter=True, condition_on_previous_text=False"
+  },
+  "tests": {
+    "TEST_A": {
+      "test_id": "A",
+      "name": "TEST A \u2014 SILENCE",
+      "target_text": "",
+      "audio_metrics": {
+        "samples_count": 220500,
+        "duration_sec": 5.0,
+        "rms": 0.009573,
+        "rms_dbfs": -40.38,
+        "peak": 0.127415,
+        "peak_dbfs": -17.9,
+        "min_amplitude": -0.106174,
+        "max_amplitude": 0.127415,
+        "std_dev": 0.009545,
+        "noise_floor_est": 0.002086,
+        "noise_floor_dbfs": -53.61,
+        "snr_db": 13.23,
+        "clipping_samples": 0,
+        "clipping_pct": 0.0,
+        "near_fullscale_pct": 0.0,
+        "is_saturated": false,
+        "is_extremely_low": false,
+        "applied_gain_boost": 5.49
+      },
+      "vad_summary": {
+        "total_chunks": 100,
+        "ambient_rms": 0.00829434578147313,
+        "dynamic_speech_thresh": 0.01824756071924089,
+        "dynamic_silence_thresh": 0.011197366804988727,
+        "has_spoken": true,
+        "speech_chunks": 12,
+        "speech_pct": 12.0,
+        "first_speech_sec": 0.45,
+        "last_speech_sec": 2.95,
+        "vad_cutoff_sec": 2.6,
+        "vad_terminated": true
+      },
+      "vad_classification": {
+        "result": "FALSE_TRIGGER",
+        "false_trigger": true,
+        "cutoff": false,
+        "notes": "VAD falsely triggered speech on ambient sound (12.0% frames)"
+      },
+      "transcripts": {
+        "vad_filter_true": "",
+        "vad_filter_false": "",
+        "transcribe_sec": 0.42,
+        "analysis_prod": {
+          "has_expected": false,
+          "hallucination_detected": false,
+          "transcript": ""
+        },
+        "analysis_raw": {
+          "has_expected": false,
+          "hallucination_detected": false,
+          "transcript": ""
+        }
+      }
+    },
+    "TEST_B": {
+      "test_id": "B",
+      "name": "TEST B \u2014 VOICE ONLY",
+      "target_text": "ARIS this is a voice quality test. I am speaking clearly at a normal distance from the microphone.",
+      "audio_metrics": {
+        "samples_count": 441000,
+        "duration_sec": 10.0,
+        "rms": 0.012187,
+        "rms_dbfs": -38.28,
+        "peak": 0.14743,
+        "peak_dbfs": -16.63,
+        "min_amplitude": -0.14743,
+        "max_amplitude": 0.136597,
+        "std_dev": 0.012187,
+        "noise_floor_est": 0.000364,
+        "noise_floor_dbfs": -68.78,
+        "snr_db": 30.5,
+        "clipping_samples": 0,
+        "clipping_pct": 0.0,
+        "near_fullscale_pct": 0.0,
+        "is_saturated": false,
+        "is_extremely_low": false,
+        "applied_gain_boost": 4.75
+      },
+      "vad_summary": {
+        "total_chunks": 200,
+        "ambient_rms": 0.0011129399309796825,
+        "dynamic_speech_thresh": 0.002448467848155302,
+        "dynamic_silence_thresh": 0.0015024689068225715,
+        "has_spoken": true,
+        "speech_chunks": 88,
+        "speech_pct": 44.0,
+        "first_speech_sec": 0.45,
+        "last_speech_sec": 9.7,
+        "vad_cutoff_sec": 4.9,
+        "vad_terminated": true
+      },
+      "vad_classification": {
+        "result": "CUTOFF",
+        "false_trigger": false,
+        "cutoff": true,
+        "notes": "Speech appears truncated before completion"
+      },
+      "transcripts": {
+        "vad_filter_true": "I like that.  I like that.  Yeah, that'll be cool.  Yes.  I like that.  I love wearing a made like that.",
+        "vad_filter_false": "I don't know.  I don't know.  I don't know.  and made like that.",
+        "transcribe_sec": 5.48,
+        "analysis_prod": {
+          "has_expected": true,
+          "expected_word_count": 18,
+          "actual_word_count": 21,
+          "word_retention_pct": 16.7,
+          "missing_words": [
+            "aris",
+            "this",
+            "is",
+            "voice",
+            "quality",
+            "test",
+            "am",
+            "speaking",
+            "clearly",
+            "at",
+            "normal",
+            "distance",
+            "from",
+            "the",
+            "microphone"
+          ],
+          "hallucinated_words": [
+            "like",
+            "that",
+            "like",
+            "that",
+            "yeah",
+            "that'll",
+            "be",
+            "cool",
+            "yes",
+            "like",
+            "that",
+            "love",
+            "wearing",
+            "made",
+            "like",
+            "that"
+          ],
+          "is_truncated": true
+        },
+        "analysis_raw": {
+          "has_expected": true,
+          "expected_word_count": 18,
+          "actual_word_count": 13,
+          "word_retention_pct": 5.6,
+          "missing_words": [
+            "aris",
+            "this",
+            "is",
+            "a",
+            "voice",
+            "quality",
+            "test",
+            "am",
+            "speaking",
+            "clearly",
+            "at",
+            "a",
+            "normal",
+            "distance",
+            "from",
+            "the",
+            "microphone"
+          ],
+          "hallucinated_words": [
+            "don't",
+            "know",
+            "don't",
+            "know",
+            "don't",
+            "know",
+            "and",
+            "made",
+            "like",
+            "that"
+          ],
+          "is_truncated": true
+        }
+      }
+    },
+    "TEST_C": {
+      "test_id": "C",
+      "name": "TEST C \u2014 BACKGROUND NOISE ONLY",
+      "target_text": "",
+      "audio_metrics": {
+        "samples_count": 441000,
+        "duration_sec": 10.0,
+        "rms": 0.000706,
+        "rms_dbfs": -63.02,
+        "peak": 0.008057,
+        "peak_dbfs": -41.88,
+        "min_amplitude": -0.008057,
+        "max_amplitude": 0.007721,
+        "std_dev": 0.000706,
+        "noise_floor_est": 0.000342,
+        "noise_floor_dbfs": -69.32,
+        "snr_db": 6.3,
+        "clipping_samples": 0,
+        "clipping_pct": 0.0,
+        "near_fullscale_pct": 0.0,
+        "is_saturated": false,
+        "is_extremely_low": true,
+        "applied_gain_boost": 8.0
+      },
+      "vad_summary": {
+        "total_chunks": 200,
+        "ambient_rms": 0.0007253326376725137,
+        "dynamic_speech_thresh": 0.0018,
+        "dynamic_silence_thresh": 0.001,
+        "has_spoken": true,
+        "speech_chunks": 5,
+        "speech_pct": 2.5,
+        "first_speech_sec": 8.9,
+        "last_speech_sec": 9.85,
+        "vad_cutoff_sec": 6.0,
+        "vad_terminated": true
+      },
+      "vad_classification": {
+        "result": "FALSE_TRIGGER",
+        "false_trigger": true,
+        "cutoff": false,
+        "notes": "VAD falsely triggered speech on ambient sound (2.5% frames)"
+      },
+      "transcripts": {
+        "vad_filter_true": "",
+        "vad_filter_false": "",
+        "transcribe_sec": 1.0,
+        "analysis_prod": {
+          "has_expected": false,
+          "hallucination_detected": false,
+          "transcript": ""
+        },
+        "analysis_raw": {
+          "has_expected": false,
+          "hallucination_detected": false,
+          "transcript": ""
+        }
+      }
+    },
+    "TEST_D": {
+      "test_id": "D",
+      "name": "TEST D \u2014 VOICE + BACKGROUND NOISE",
+      "target_text": "ARIS this is a test with background noise. Tell me what you hear from my speech.",
+      "audio_metrics": {
+        "samples_count": 529200,
+        "duration_sec": 12.0,
+        "rms": 0.000652,
+        "rms_dbfs": -63.71,
+        "peak": 0.006256,
+        "peak_dbfs": -44.07,
+        "min_amplitude": -0.006256,
+        "max_amplitude": 0.005219,
+        "std_dev": 0.000651,
+        "noise_floor_est": 0.000306,
+        "noise_floor_dbfs": -70.29,
+        "snr_db": 6.57,
+        "clipping_samples": 0,
+        "clipping_pct": 0.0,
+        "near_fullscale_pct": 0.0,
+        "is_saturated": false,
+        "is_extremely_low": true,
+        "applied_gain_boost": 8.0
+      },
+      "vad_summary": {
+        "total_chunks": 240,
+        "ambient_rms": 0.0009196978905222758,
+        "dynamic_speech_thresh": 0.002023335359149007,
+        "dynamic_silence_thresh": 0.0012415921522050725,
+        "has_spoken": true,
+        "speech_chunks": 4,
+        "speech_pct": 1.67,
+        "first_speech_sec": 0.45,
+        "last_speech_sec": 0.6,
+        "vad_cutoff_sec": null,
+        "vad_terminated": false
+      },
+      "vad_classification": {
+        "result": "CUTOFF",
+        "false_trigger": false,
+        "cutoff": true,
+        "notes": "Speech appears truncated before completion"
+      },
+      "transcripts": {
+        "vad_filter_true": "",
+        "vad_filter_false": "",
+        "transcribe_sec": 0.92,
+        "analysis_prod": {
+          "has_expected": true,
+          "expected_word_count": 16,
+          "actual_word_count": 0,
+          "word_retention_pct": 0.0,
+          "missing_words": [
+            "aris",
+            "this",
+            "is",
+            "a",
+            "test",
+            "with",
+            "background",
+            "noise",
+            "tell",
+            "me",
+            "what",
+            "you",
+            "hear",
+            "from",
+            "my",
+            "speech"
+          ],
+          "hallucinated_words": [],
+          "is_truncated": true
+        },
+        "analysis_raw": {
+          "has_expected": true,
+          "expected_word_count": 16,
+          "actual_word_count": 0,
+          "word_retention_pct": 0.0,
+          "missing_words": [
+            "aris",
+            "this",
+            "is",
+            "a",
+            "test",
+            "with",
+            "background",
+            "noise",
+            "tell",
+            "me",
+            "what",
+            "you",
+            "hear",
+            "from",
+            "my",
+            "speech"
+          ],
+          "hallucinated_words": [],
+          "is_truncated": true
+        }
+      }
+    }
+  }
+}

@@ -116,7 +116,7 @@
 | **Text-to-Speech** | `piper` (`en_GB-semaine-medium`) | `agents/audio_agent.py` | `[x]` | Synthesizes speech & streams via sounddevice RawOutputStream |
 | **Face Animation** | Tkinter + PIL (`faces/`) | `faces/`, `agent.py` | `[x]` | All 7 face states verified and animated |
 | **Sound Effects** | WAV playback | `sounds/`, `agent.py` | `[x]` | Greeting, thinking, ack sound files verified |
-| **Web Search** | `duckduckgo-search` | `agent.py` | `[x]` | Available in venv |
+| **Web Search** | Tavily AI Search (Brave & DDGS fallback) | `tools/web_search.py` | `[x]` | AI-optimized agent search; low-latency & low-CPU on Raspberry Pi |
 | **Memory** | JSON / Dictionary | `config.json` | `[x]` | `chat_memory: true` session & persistent tested |
 
 ---
@@ -201,3 +201,11 @@
   - Test C (Full Stack): 28.55s recording, 104.5% word retention, full software architecture breakdown.
 - Verified post-TTS voice interaction restart with zero manual interaction or Enter key required.
 - Added 13-point diagnostic logging across `agent.py` and `core/orchestrator.py` (`[ARIS_DIAG 1]` to `[ARIS_DIAG 13]`).
+
+### [2026-09-11] - Web Search Upgrade to Tavily & Multi-Intent Pipeline Fixes
+- Upgraded `tools/web_search.py` to support **Tavily AI Search** as primary search engine with direct answers, pre-filtered context, and low CPU/RAM footprint ideal for Raspberry Pi.
+- Preserved secondary Brave Search API integration and tertiary keyless `ddgs` fallback.
+- Added `tavily_api_key` and `brave_api_key` fields to `config.json` with environment variable support (`TAVILY_API_KEY`, `BRAVE_API_KEY`).
+- Enhanced `core/intent_router.py` with multi-intent decomposition (`_detect_compound_query`) and expanded real-time detection patterns for cryptocurrency, currency exchange, political leaders, weather, and news.
+- Added strict Piper TTS boundary in `core/orchestrator.py` (`_clean_for_speech`), completely suppressing raw JSON tool actions, markdown code fences, bullet asterisks, and web URLs from audio playback.
+- Verified 7 core regression scenarios: local math, general knowledge, live weather, live political entities, live cryptocurrency, live currency exchange, and compound mixed queries.
