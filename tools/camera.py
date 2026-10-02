@@ -146,7 +146,7 @@ class SystemCamera(CameraInterface):
         rotation: int = 0,
         default_path: str = "current_image.jpg",
     ):
-        """Initialize SystemCamera.
+        """Initialize SystemCamera with lazy lifecycle management.
 
         Args:
             device_index: OpenCV camera index (default: 0).
@@ -157,25 +157,73 @@ class SystemCamera(CameraInterface):
         self.rotation = rotation % 360
         self.default_path = default_path
         self.last_captured_path: Optional[str] = None
+        self._capture = None
 
-    def is_available(self) -> bool:
-        """Check if rpicam-still is present or OpenCV can open video capture."""
+        import atexit
+
+        atexit.register(self.release)
+
+    def _open_capture(self) -> bool:
+        """Lazily initialize and open a single reusable OpenCV VideoCapture instance.
+
+        Returns:
+            bool: True if capture object is opened and ready, False otherwise.
+        """
         import shutil
 
+        # If running on Raspberry Pi with rpicam-still, do not maintain OpenCV capture
         if shutil.which("rpicam-still"):
             return True
+
+        if self._capture is not None:
+            if self._capture.isOpened():
+                return True
+            try:
+                self._capture.release()
+            except Exception:
+                pass
+            self._capture = None
+
         try:
             import cv2
 
             cap = cv2.VideoCapture(self.device_index)
-            is_open = cap.isOpened()
-            cap.release()
-            return bool(is_open)
-        except Exception:
+            if cap.isOpened():
+                self._capture = cap
+                return True
+            else:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+                self._capture = None
+                return False
+        except Exception as e:
+            print(f"[SYSTEM_CAMERA ERROR] Failed to open VideoCapture({self.device_index}): {e}", flush=True)
+            self._capture = None
             return False
+
+    def is_available(self) -> bool:
+        """Check if camera hardware is available without repeatedly probing or thrashing streams.
+
+        Returns:
+            bool: True if operational, False otherwise.
+        """
+        import shutil
+
+        if shutil.which("rpicam-still"):
+            return True
+
+        if self._capture is not None and self._capture.isOpened():
+            return True
+
+        return self._open_capture()
 
     def capture_frame(self, output_path: Optional[str] = None) -> Optional[str]:
         """Capture a frame from system hardware and save to disk.
+
+        Reuses the active VideoCapture instance on OpenCV systems to prevent
+        MSMF memory exhaustion and buffer allocation errors.
 
         Args:
             output_path: Optional destination path. Defaults to self.default_path.
@@ -207,13 +255,38 @@ class SystemCamera(CameraInterface):
             else:
                 import cv2
 
-                cap = cv2.VideoCapture(self.device_index)
-                ret, frame = cap.read()
-                cap.release()
-                if not ret or frame is None:
+                # 1. Ensure capture is open
+                if not self._open_capture():
                     return None
-                cv2.imwrite(target_path, frame)
 
+                # 2. First read attempt
+                ret, frame = self._capture.read()
+
+                # 3. If first read fails, attempt ONE controlled reopen & retry
+                if not ret or frame is None:
+                    print("[SYSTEM_CAMERA WARNING] Initial frame read failed. Reopening capture...", flush=True)
+                    if self._capture is not None:
+                        try:
+                            self._capture.release()
+                        except Exception:
+                            pass
+                        self._capture = None
+
+                    if not self._open_capture():
+                        return None
+
+                    ret, frame = self._capture.read()
+                    if not ret or frame is None:
+                        print("[SYSTEM_CAMERA ERROR] Retry frame read also failed.", flush=True)
+                        return None
+
+                # 4. Save frame to disk
+                success = cv2.imwrite(target_path, frame)
+                if not success:
+                    print(f"[SYSTEM_CAMERA ERROR] Failed to write image to '{target_path}'", flush=True)
+                    return None
+
+            # 5. Apply rotation if configured
             if self.rotation != 0 and os.path.exists(target_path):
                 from PIL import Image
 
@@ -225,11 +298,17 @@ class SystemCamera(CameraInterface):
                 self.last_captured_path = target_path
                 return target_path
             return None
+
         except Exception as e:
             print(f"[SYSTEM_CAMERA ERROR] Capture failed: {e}", flush=True)
             return None
 
     def release(self) -> None:
-        """Release underlying camera resources."""
-        pass
+        """Safely release underlying camera resources. Idempotent and safe to call multiple times."""
+        if self._capture is not None:
+            try:
+                self._capture.release()
+            except Exception:
+                pass
+            self._capture = None
 
