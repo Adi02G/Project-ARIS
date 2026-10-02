@@ -8,10 +8,12 @@ import datetime
 import json
 import os
 import re
+from typing import Optional
 from core.state_manager import BotStates, StateManager
 from core.llm_manager import LLMManager
 from core.intent_router import Intent, IntentRouter, IntentResult
 from agents.internet_agent import InternetAgent
+from agents.vision_agent import VisionAgent
 
 
 VALID_TOOLS = {"get_time", "search_web", "capture_image"}
@@ -71,6 +73,7 @@ class Orchestrator:
         system_prompt: str,
         internet_agent: InternetAgent = None,
         intent_router: IntentRouter = None,
+        vision_agent: VisionAgent = None,
         tts_enqueue_callback=None,
         stream_text_callback=None,
         camera_callback=None,
@@ -80,6 +83,7 @@ class Orchestrator:
         self.system_prompt = system_prompt
         self.internet_agent = internet_agent or InternetAgent()
         self.intent_router = intent_router or IntentRouter(llm_manager=self.llm_manager)
+        self.vision_agent = vision_agent
         self.tts_enqueue_callback = tts_enqueue_callback
         self.stream_text_callback = stream_text_callback
         self.camera_callback = camera_callback
@@ -133,6 +137,9 @@ class Orchestrator:
             return search_res.get("summary", "")
 
         elif action == "capture_image":
+            if self.vision_agent:
+                self._handle_vision_request(text=value or "Describe what you see.", img_path=None)
+                return "VISION_AGENT_EXECUTED"
             return "IMAGE_CAPTURE_TRIGGERED"
 
         return None
@@ -168,16 +175,9 @@ class Orchestrator:
                 self._speak_and_record(f"The current time is {now}.", img_path)
                 return
 
-        elif intent_result.intent == Intent.VISION_REQUEST and not img_path:
-            # User asked vision query without camera frame attached -> trigger camera capture
-            if self.camera_callback:
-                new_img = self.camera_callback()
-                if new_img:
-                    self.handle_request(text, img_path=new_img, is_interrupted_func=is_interrupted_func)
-                    return
-                else:
-                    self._speak_and_record("I tried to access the camera, but could not capture a frame.", None)
-                    return
+        elif intent_result.intent == Intent.VISION_REQUEST:
+            self._handle_vision_request(text=text, img_path=img_path)
+            return
 
         elif intent_result.intent == Intent.COMPLEX_MULTI_STEP_TASK and intent_result.is_compound:
             # Handle multi-intent compound query (e.g. math + weather + CM + time)
@@ -325,6 +325,9 @@ class Orchestrator:
                         self._speak_and_record(chat_text, img_path)
                         return
 
+                    if tool_result == "VISION_AGENT_EXECUTED":
+                        return
+
                     if tool_result == "IMAGE_CAPTURE_TRIGGERED":
                         if self.camera_callback:
                             new_img = self.camera_callback()
@@ -372,6 +375,49 @@ class Orchestrator:
         except Exception as e:
             print(f"[ORCHESTRATOR ERROR] {e}", flush=True)
             self.state_manager.set_state(BotStates.ERROR, "Brain Freeze!")
+
+    def _handle_vision_request(self, text: str, img_path: Optional[str] = None):
+        """Process visual query via VisionAgent with natural language speech response."""
+        self.state_manager.set_state(BotStates.THINKING, "ARIS looking...", cam_path=img_path)
+        self.state_manager.sound_manager.start_thinking_sound_loop()
+
+        if not self.vision_agent:
+            # Fallback if no vision agent is injected: check legacy camera_callback or report
+            if not img_path and self.camera_callback:
+                new_img = self.camera_callback()
+                if new_img:
+                    self._handle_vision_request(text=text, img_path=new_img)
+                    return
+            self._speak_and_record("My vision system is not currently configured.", None)
+            return
+
+        # Execute vision reasoning
+        if img_path:
+            result_text = self.vision_agent.analyze_image(image_path=img_path, prompt=text)
+            final_img = img_path
+        else:
+            result_text = self.vision_agent.capture_and_analyze(prompt=text)
+            final_img = getattr(self.vision_agent, "last_captured_path", None) or getattr(
+                self.vision_agent.camera, "last_captured_path", None
+            )
+
+        self.state_manager.sound_manager.stop_thinking_sound_loop()
+
+        # Format error messages for natural speech without raw JSON or tech jargon
+        if result_text.startswith("Vision Error:") or result_text.startswith("OCR Error:"):
+            lower_err = result_text.lower()
+            if "camera is unavailable" in lower_err or "failed to capture" in lower_err:
+                spoken_response = "I tried to access the camera, but could not capture an image."
+            elif "vision model is unavailable" in lower_err or "backend is unavailable" in lower_err:
+                spoken_response = "I cannot analyze the image because my vision model is unavailable."
+            elif "not found" in lower_err:
+                spoken_response = "I could not find the image file to analyze."
+            else:
+                spoken_response = "I encountered an error trying to process what I see."
+        else:
+            spoken_response = result_text
+
+        self._speak_and_record(spoken_response, img_path=final_img)
 
     def _speak_and_record(self, text: str, img_path: str = None):
         """Helper to send a message to TTS, screen, and session memory."""

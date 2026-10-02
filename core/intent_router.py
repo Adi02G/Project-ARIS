@@ -98,9 +98,9 @@ class IntentRouter:
 
     # Deterministic regex patterns for fast, 0-latency matching
     VISION_PATTERNS = [
-        r"\b(what('s| is) this|what am i holding|describe what you see|what do you see)\b",
+        r"\b(what('s| is) this|what am i holding|describe (what you see|this image|the image)|what do you see)\b",
         r"\b(look at (this|that|me)|take a picture|can you see (this|that|anything))\b",
-        r"\b(what is in front of you|look and tell|read this text|what is this object)\b",
+        r"\b(what is in front of (you|me)|look and tell|read (the |this )?text|what is this object)\b",
     ]
 
     MEMORY_PATTERNS = [

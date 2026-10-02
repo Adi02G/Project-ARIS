@@ -31,6 +31,10 @@ from core.llm_manager import LLMManager
 from core.intent_router import IntentRouter
 from core.orchestrator import Orchestrator 
 from agents.audio_agent import AudioAgent
+from tools.camera import SystemCamera
+from core.vision_models import OllamaVisionModel
+from core.ocr import TesseractOCR
+from agents.vision_agent import VisionAgent
 
 # =========================================================================
 # 1. CONFIGURATION & CONSTANTS
@@ -155,12 +159,29 @@ class BotGUI:
         # Intent Router
         self.intent_router = IntentRouter(llm_manager=self.llm_manager)
 
+        # Vision Subsystem (Phase 7 Production Integration)
+        self.camera = SystemCamera(
+            rotation=CURRENT_CONFIG.get("camera_rotation", 0),
+            default_path=ARIS_IMAGE_FILE,
+        )
+        self.vision_model_backend = OllamaVisionModel(
+            model_name=VISION_MODEL,
+            options=OLLAMA_OPTIONS,
+        )
+        self.ocr_engine = TesseractOCR()
+        self.vision_agent = VisionAgent(
+            camera=self.camera,
+            vision_model=self.vision_model_backend,
+            ocr=self.ocr_engine,
+        )
+
         # Orchestrator
         self.orchestrator = Orchestrator(
             state_manager=self.state_manager,
             llm_manager=self.llm_manager,
             system_prompt=SYSTEM_PROMPT,
             intent_router=self.intent_router,
+            vision_agent=self.vision_agent,
             tts_enqueue_callback=self._enqueue_tts,
             stream_text_callback=self.append_to_text,
             camera_callback=self.capture_image,

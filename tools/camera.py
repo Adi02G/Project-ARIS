@@ -135,3 +135,101 @@ class MockCamera(CameraInterface):
     def release(self) -> None:
         """Safely release resources (no-op for mock camera)."""
         pass
+
+
+class SystemCamera(CameraInterface):
+    """Production camera adapter supporting both OpenCV webcam and Raspberry Pi rpicam-still."""
+
+    def __init__(
+        self,
+        device_index: int = 0,
+        rotation: int = 0,
+        default_path: str = "current_image.jpg",
+    ):
+        """Initialize SystemCamera.
+
+        Args:
+            device_index: OpenCV camera index (default: 0).
+            rotation: Rotation angle in degrees (0, 90, 180, 270).
+            default_path: Fallback path where captured images are written.
+        """
+        self.device_index = device_index
+        self.rotation = rotation % 360
+        self.default_path = default_path
+        self.last_captured_path: Optional[str] = None
+
+    def is_available(self) -> bool:
+        """Check if rpicam-still is present or OpenCV can open video capture."""
+        import shutil
+
+        if shutil.which("rpicam-still"):
+            return True
+        try:
+            import cv2
+
+            cap = cv2.VideoCapture(self.device_index)
+            is_open = cap.isOpened()
+            cap.release()
+            return bool(is_open)
+        except Exception:
+            return False
+
+    def capture_frame(self, output_path: Optional[str] = None) -> Optional[str]:
+        """Capture a frame from system hardware and save to disk.
+
+        Args:
+            output_path: Optional destination path. Defaults to self.default_path.
+
+        Returns:
+            Optional[str]: Path to saved image, or None on failure.
+        """
+        import shutil
+        import subprocess
+
+        target_path = output_path or self.default_path
+        try:
+            if shutil.which("rpicam-still"):
+                subprocess.run(
+                    [
+                        "rpicam-still",
+                        "-t",
+                        "500",
+                        "-n",
+                        "--width",
+                        "640",
+                        "--height",
+                        "480",
+                        "-o",
+                        target_path,
+                    ],
+                    check=True,
+                )
+            else:
+                import cv2
+
+                cap = cv2.VideoCapture(self.device_index)
+                ret, frame = cap.read()
+                cap.release()
+                if not ret or frame is None:
+                    return None
+                cv2.imwrite(target_path, frame)
+
+            if self.rotation != 0 and os.path.exists(target_path):
+                from PIL import Image
+
+                with Image.open(target_path) as img:
+                    rotated = img.rotate(self.rotation, expand=True)
+                    rotated.save(target_path)
+
+            if os.path.exists(target_path):
+                self.last_captured_path = target_path
+                return target_path
+            return None
+        except Exception as e:
+            print(f"[SYSTEM_CAMERA ERROR] Capture failed: {e}", flush=True)
+            return None
+
+    def release(self) -> None:
+        """Release underlying camera resources."""
+        pass
+
