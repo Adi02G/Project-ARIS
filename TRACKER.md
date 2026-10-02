@@ -75,11 +75,11 @@
   - [x] Preserve blocking wake-word execution model with OpenWakeWord
   - [x] Connect AudioAgent to `agent.py` lifecycle and verify regression
 
-- [ ] **Phase 7: Vision Agent**
-  - [ ] Create `agents/vision_agent.py`
-  - [ ] Camera capture pipeline (OpenCV / Pi Camera)
-  - [ ] Local vision model integration (`moondream`)
-  - [ ] Voice-triggered vision queries ("What am I holding?", "Describe the scene")
+- [x] **Phase 7: Vision Agent**
+  - [x] Create `agents/vision_agent.py`
+  - [x] Camera capture pipeline (OpenCV / Pi Camera)
+  - [x] Local vision model integration (`moondream`)
+  - [x] Voice-triggered vision queries ("What am I holding?", "Describe the scene")
 
 - [ ] **Phase 8: Media Agent**
   - [ ] Create `agents/media_agent.py`
@@ -209,3 +209,12 @@
 - Enhanced `core/intent_router.py` with multi-intent decomposition (`_detect_compound_query`) and expanded real-time detection patterns for cryptocurrency, currency exchange, political leaders, weather, and news.
 - Added strict Piper TTS boundary in `core/orchestrator.py` (`_clean_for_speech`), completely suppressing raw JSON tool actions, markdown code fences, bullet asterisks, and web URLs from audio playback.
 - Verified 7 core regression scenarios: local math, general knowledge, live weather, live political entities, live cryptocurrency, live currency exchange, and compound mixed queries.
+
+### [2026-10-03] - Phase 7 Complete (Vision Agent & Voice-Vision-Voice Pipeline)
+- Implemented `CameraInterface` abstraction with synthetic `MockCamera` and hardware `SystemCamera` with OpenCV MSMF and `rpicam-still` support (`tools/camera.py`).
+- Implemented `VisionModelInterface` abstraction with local `OllamaVisionModel` (`moondream:latest`) in `core/vision_models.py`.
+- Created provider-agnostic `VisionAgent` (`agents/vision_agent.py`) coordinating camera capture, vision inference, and OCR routing.
+- Implemented `OCRInterface` and `TesseractOCR` / `LocalOCR` abstraction (`core/ocr.py`) with graceful fallback.
+- Integrated `VisionAgent` into `core/orchestrator.py` and `agent.py` production lifecycles with deterministic intent dispatch (`VISION_REQUEST`).
+- Stabilized Windows camera lifecycle via persistent `VideoCapture` reuse and 300ms recovery delay in `tools/camera.py`.
+- Conducted full Voice → Vision → Voice end-to-end validation (Phase 7.8), verifying 5 consecutive requests with persistent hardware handles, live image freshness verification, comprehensive error handling, and zero regression across 7 test suites.

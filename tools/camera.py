@@ -272,6 +272,9 @@ class SystemCamera(CameraInterface):
                             pass
                         self._capture = None
 
+                    import time
+                    time.sleep(0.3)
+
                     if not self._open_capture():
                         return None
 
