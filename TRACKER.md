@@ -86,8 +86,8 @@
   - [x] Phase 8.1: Media Player Interface & Mock Implementation (`tools/media_player.py`)
   - [x] Phase 8.2: Media Search Interface, MediaResult & Mock Resolver (`tools/media_search.py`)
   - [x] Phase 8.3: Real Media Playback Backend (`tools/media_player.py` with LibVLC)
-  - [ ] Phase 8.4: YouTube Stream Resolver (`yt-dlp` integration)
-  - [ ] Phase 8.5: Create `agents/media_agent.py` & Voice Controls (play, pause, stop, resume)
+  - [x] Phase 8.4: MediaAgent Coordinator (`agents/media_agent.py`)
+  - [ ] Phase 8.5: Orchestrator & IntentRouter Integration (Voice controls & Media routing)
 
 - [ ] **Phase 9: Memory System**
   - [ ] Create `memory/memory_manager.py`
