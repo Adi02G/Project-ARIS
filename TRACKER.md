@@ -82,9 +82,11 @@
   - [x] Voice-triggered vision queries ("What am I holding?", "Describe the scene")
 
 - [ ] **Phase 8: Media Agent**
-  - [ ] Create `agents/media_agent.py`
-  - [ ] Integrate media lookup & `yt-dlp` streaming/playback
-  - [ ] Voice controls (play, pause, stop, resume)
+  - [x] Phase 8A: Media Agent Architecture Audit (`reports/phase_8a_media_agent_architecture_audit.md`)
+  - [x] Phase 8.1: Media Player Interface & Mock Implementation (`tools/media_player.py`)
+  - [ ] Phase 8.2: Out-of-Process Media Player Backend Engine
+  - [ ] Phase 8.3: Media Search & Streaming Lookup
+  - [ ] Create `agents/media_agent.py` & Voice Controls (play, pause, stop, resume)
 
 - [ ] **Phase 9: Memory System**
   - [ ] Create `memory/memory_manager.py`
