@@ -8,6 +8,8 @@ Provides:
 
 from abc import ABC, abstractmethod
 from enum import Enum
+import importlib
+import os
 import threading
 from typing import List, Optional, Tuple
 
@@ -176,3 +178,210 @@ class MockMediaPlayer(MediaPlayerInterface):
             self._state = MediaState.IDLE
             self._current_source = None
             self._history.clear()
+
+
+class SystemMediaPlayer(MediaPlayerInterface):
+    """Real media playback backend utilizing isolated LibVLC native engine.
+
+    Operates completely decoupled from AudioAgent's in-process PortAudio stream,
+    preventing sounddevice.stop() conflicts while supporting local files,
+    network URIs, and streaming audio.
+    """
+
+    def __init__(self):
+        """Initialize SystemMediaPlayer with LibVLC instance and synchronization."""
+        self._lock = threading.Lock()
+        self._state: MediaState = MediaState.IDLE
+        self._current_source: Optional[str] = None
+        self._instance = None
+        self._player = None
+        self._vlc = self._load_vlc()
+
+        if self._vlc is not None:
+            try:
+                # --no-video ensures pure audio streaming and minimal CPU usage
+                self._instance = self._vlc.Instance("--no-video", "--quiet")
+                self._player = self._instance.media_player_new()
+            except Exception:
+                self._instance = None
+                self._player = None
+
+    @staticmethod
+    def _load_vlc():
+        """Discover LibVLC runtime and dynamically load the python-vlc module."""
+        if os.name == "nt":
+            for vlc_dir in [
+                r"C:\Program Files\VideoLAN\VLC",
+                r"C:\Program Files (x86)\VideoLAN\VLC",
+            ]:
+                if os.path.isdir(vlc_dir):
+                    try:
+                        os.add_dll_directory(vlc_dir)
+                    except Exception:
+                        pass
+                    if vlc_dir not in os.environ.get("PATH", ""):
+                        os.environ["PATH"] = vlc_dir + ";" + os.environ.get("PATH", "")
+        try:
+            return importlib.import_module("vlc")
+        except Exception:
+            return None
+
+    def is_available(self) -> bool:
+        """Check if underlying LibVLC backend is available and initialized."""
+        with self._lock:
+            return bool(self._player is not None)
+
+    def play(self, source: str) -> bool:
+        """Start playback of media from source (local file or stream URL)."""
+        with self._lock:
+            if not source or not isinstance(source, str) or not source.strip():
+                self._state = MediaState.ERROR
+                self._current_source = None
+                return False
+
+            if not self._player or not self._instance or self._vlc is None:
+                self._state = MediaState.ERROR
+                return False
+
+            clean_source = source.strip()
+
+            # Handle local file paths
+            is_url = clean_source.startswith("http://") or clean_source.startswith("https://")
+            if not is_url:
+                local_path = os.path.abspath(clean_source)
+                if not os.path.isfile(local_path):
+                    self._state = MediaState.ERROR
+                    self._current_source = None
+                    return False
+                target_mrl = local_path
+            else:
+                target_mrl = clean_source
+
+            try:
+                self._player.stop()
+                media = self._instance.media_new(target_mrl)
+                self._player.set_media(media)
+                res = self._player.play()
+                if res != 0:
+                    self._state = MediaState.ERROR
+                    self._current_source = None
+                    return False
+
+                self._current_source = clean_source
+                self._state = MediaState.PLAYING
+                return True
+            except Exception:
+                self._state = MediaState.ERROR
+                self._current_source = None
+                return False
+
+    def pause(self) -> bool:
+        """Pause active media playback."""
+        with self._lock:
+            if not self._player:
+                return False
+            if self._get_vlc_state_locked() != MediaState.PLAYING:
+                return False
+
+            try:
+                self._player.set_pause(1)
+                self._state = MediaState.PAUSED
+                return True
+            except Exception:
+                self._state = MediaState.ERROR
+                return False
+
+    def resume(self) -> bool:
+        """Resume paused media playback."""
+        with self._lock:
+            if not self._player:
+                return False
+            if self._get_vlc_state_locked() != MediaState.PAUSED:
+                return False
+
+            try:
+                self._player.set_pause(0)
+                self._state = MediaState.PLAYING
+                return True
+            except Exception:
+                self._state = MediaState.ERROR
+                return False
+
+    def stop(self) -> bool:
+        """Stop media playback and release active track (idempotent)."""
+        with self._lock:
+            if not self._player:
+                self._state = MediaState.STOPPED
+                self._current_source = None
+                return True
+
+            try:
+                self._player.stop()
+            except Exception:
+                pass
+
+            self._state = MediaState.STOPPED
+            self._current_source = None
+            return True
+
+    def _get_vlc_state_locked(self) -> MediaState:
+        """Internal helper to synchronize state with LibVLC engine."""
+        if not self._player or self._vlc is None:
+            return self._state
+
+        # If currently in explicit ERROR or IDLE state, do not let an inactive VLC player override it
+        if self._state in (MediaState.ERROR, MediaState.IDLE):
+            return self._state
+
+        try:
+            v_state = self._player.get_state()
+            if v_state == self._vlc.State.Playing:
+                self._state = MediaState.PLAYING
+            elif v_state == self._vlc.State.Paused:
+                self._state = MediaState.PAUSED
+            elif v_state in (self._vlc.State.Stopped, self._vlc.State.Ended):
+                self._state = MediaState.STOPPED
+                self._current_source = None
+            elif v_state == self._vlc.State.Error:
+                self._state = MediaState.ERROR
+                self._current_source = None
+        except Exception:
+            pass
+
+        return self._state
+
+    def is_playing(self) -> bool:
+        """Query if media is currently actively playing."""
+        with self._lock:
+            if not self._player:
+                return False
+            return self._get_vlc_state_locked() == MediaState.PLAYING
+
+    def get_state(self) -> MediaState:
+        """Get current playback state."""
+        with self._lock:
+            return self._get_vlc_state_locked()
+
+    def get_current_source(self) -> Optional[str]:
+        """Get URI/path of current media track."""
+        with self._lock:
+            return self._current_source
+
+    def release(self) -> None:
+        """Release underlying LibVLC player and instance resources."""
+        with self._lock:
+            if self._player:
+                try:
+                    self._player.stop()
+                    self._player.release()
+                except Exception:
+                    pass
+                self._player = None
+            if self._instance:
+                try:
+                    self._instance.release()
+                except Exception:
+                    pass
+                self._instance = None
+            self._state = MediaState.STOPPED
+            self._current_source = None
