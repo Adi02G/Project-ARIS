@@ -88,6 +88,7 @@
   - [x] Phase 8.3: Real Media Playback Backend (`tools/media_player.py` with LibVLC)
   - [x] Phase 8.4: MediaAgent Coordinator (`agents/media_agent.py`)
   - [x] Phase 8.5: Orchestrator & IntentRouter Integration (Voice controls & Media routing) (`reports/phase_8_5_media_orchestrator_integration.md`)
+  - [x] Phase 8.6: Voice Media Commands Validation (`reports/phase_8_6_voice_media_commands.md`)
 
 - [ ] **Phase 9: Memory System**
   - [ ] Create `memory/memory_manager.py`
@@ -224,10 +225,12 @@
 - Conducted Phase 7.9 performance benchmarking and stress testing: verified ~1.2s total latency (0.014s capture, 1.18s inference, 0.09ms TTS prep), 10/10 consecutive stress passes with zero memory leaks (+2.2MB delta), 5 failure recovery modes, and full regression across all Phase 7 suites.
 - Completed Phase 7.10A Raspberry Pi readiness audit: verified hardware independence via AST import audit, SystemCamera dual-path (rpicam-still / OpenCV), MockCamera verification, camera-absent startup robustness, zero cloud dependencies, and full regression across 9 test suites.
 
-### [2026-10-03] - Phase 8.1–8.5 (Media Subsystem & Orchestrator Integration)
+### [2026-10-03] - Phase 8.1–8.6 (Media Subsystem & Voice Media Validation)
 - Phase 8.1: Created `MediaPlayerInterface` (`tools/media_player.py`) and `MockMediaPlayer` with state machine and full PortAudio isolation.
 - Phase 8.2: Created `MediaSearchInterface`, `MediaResult`, and `MockMediaSearch` (`tools/media_search.py`) with zero hardware coupling.
 - Phase 8.3: Built `SystemMediaPlayer` utilizing native LibVLC (`python-vlc`), strictly isolating media playback from frozen `AudioAgent`'s in-process `sounddevice` stream.
 - Phase 8.4: Implemented `MediaAgent` coordinator (`agents/media_agent.py`) delegating search and playback control with structured `MediaAgentResponse`.
 - Phase 8.5: Wired `MediaAgent` into `core/orchestrator.py` via dependency injection and updated `core/intent_router.py` to route `MEDIA_REQUEST` queries and control verbs (`pause`, `resume`, `stop`, `play_query`). Added graceful initialization in `agent.py`. Verified with 12 mock tests and end-to-end LibVLC integration test.
+- Phase 8.6: Validated real voice media pipeline (Faster-Whisper -> IntentRouter -> Orchestrator -> MediaAgent -> LibVLC). Confirmed complete audio isolation (`sounddevice.stop()` during live music playback), PortAudio mic input coexistence, STT punctuation tolerance, and negative query protection across 4 live voice cycles (`play`, `pause`, `resume`/`unpause`, `stop`).
+
 

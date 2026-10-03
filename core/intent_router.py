@@ -116,8 +116,8 @@ class IntentRouter:
     MEDIA_PATTERNS = [
         r"\b(play (a )?(song|track|music|lofi|youtube|podcast))\b",
         r"\b(play .+? (on|from) youtube)\b",
-        r"^(pause|resume|stop)(\s+(the\s+)?(music|playback|audio|song|track))?$",
-        r"^(play\s+(?!with\b|a game\b).+)$",
+        r"^(please\s+)?(pause|resume|unpause|continue|stop)(\s+(the\s+)?(music|playback|audio|song|track))?[.!]?$",
+        r"^(please\s+)?(play\s+(?!with\b|a game\b).+)$",
         r"\b(pause music|stop music|resume music|next track)\b",
     ]
 

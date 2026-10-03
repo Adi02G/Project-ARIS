@@ -426,10 +426,10 @@ class Orchestrator:
             self._speak_and_record("My media system is not currently configured.", img_path)
             return
 
-        lower = text.lower().strip()
+        lower = text.lower().strip().rstrip(".!?,;:")
 
         # 1. Pause command
-        if re.search(r"^(pause|pause\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
+        if re.search(r"^(please\s+)?(pause|pause\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
             if self.media_agent.is_playing():
                 ok = self.media_agent.pause()
                 msg = "Music paused." if ok else "I could not pause the music."
@@ -439,7 +439,7 @@ class Orchestrator:
             return
 
         # 2. Resume command
-        if re.search(r"^(resume|resume\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
+        if re.search(r"^(please\s+)?(resume|unpause|continue|resume\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
             if self.media_agent.get_state() == MediaState.PAUSED:
                 ok = self.media_agent.resume()
                 msg = "Resuming playback." if ok else "I could not resume playback."
@@ -449,14 +449,18 @@ class Orchestrator:
             return
 
         # 3. Stop command
-        if re.search(r"^(stop|stop\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
+        if re.search(r"^(please\s+)?(stop|stop\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
             self.media_agent.stop()
             self._speak_and_record("Music stopped.", img_path)
             return
 
         # 4. Play query
-        query_to_play = entity if entity else re.sub(r"^(play|stream|listen to)\s+", "", text, flags=re.IGNORECASE).strip()
+        raw_query = entity if entity else text
+        query_to_play = re.sub(r"^(play|stream|listen to)(\s+(the\s+|a\s+)?(song|track|music))?(\s+by)?\s+", "", raw_query, flags=re.IGNORECASE).strip()
+        query_to_play = re.sub(r"^(the\s+|a\s+)?(song|track|music)\s+", "", query_to_play, flags=re.IGNORECASE).strip()
+        query_to_play = re.sub(r"^by\s+", "", query_to_play, flags=re.IGNORECASE).strip()
         query_to_play = re.sub(r"\s+(on|from)\s+youtube$", "", query_to_play, flags=re.IGNORECASE).strip()
+        query_to_play = query_to_play.rstrip(".!?,;:").strip()
         if not query_to_play or query_to_play.lower() in ("a song", "music", "something", "track", "youtube"):
             query_to_play = text
 
