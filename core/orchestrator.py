@@ -14,6 +14,8 @@ from core.llm_manager import LLMManager
 from core.intent_router import Intent, IntentRouter, IntentResult
 from agents.internet_agent import InternetAgent
 from agents.vision_agent import VisionAgent
+from agents.media_agent import MediaAgent
+from tools.media_player import MediaState
 
 
 VALID_TOOLS = {"get_time", "search_web", "capture_image"}
@@ -74,6 +76,7 @@ class Orchestrator:
         internet_agent: InternetAgent = None,
         intent_router: IntentRouter = None,
         vision_agent: VisionAgent = None,
+        media_agent: Optional[MediaAgent] = None,
         tts_enqueue_callback=None,
         stream_text_callback=None,
         camera_callback=None,
@@ -84,6 +87,7 @@ class Orchestrator:
         self.internet_agent = internet_agent or InternetAgent()
         self.intent_router = intent_router or IntentRouter(llm_manager=self.llm_manager)
         self.vision_agent = vision_agent
+        self.media_agent = media_agent
         self.tts_enqueue_callback = tts_enqueue_callback
         self.stream_text_callback = stream_text_callback
         self.camera_callback = camera_callback
@@ -249,10 +253,7 @@ class Orchestrator:
                 return
 
         elif intent_result.intent == Intent.MEDIA_REQUEST:
-            self._speak_and_record(
-                f"Media Agent will be available in Phase 8. You requested: {intent_result.entity or text}.",
-                img_path,
-            )
+            self._handle_media_request(text=text, entity=intent_result.entity, img_path=img_path)
             return
 
         # 3. Standard Local LLM Reasoning & Streaming Path (General query, Vision with image, or Fallback)
@@ -418,6 +419,58 @@ class Orchestrator:
             spoken_response = result_text
 
         self._speak_and_record(spoken_response, img_path=final_img)
+
+    def _handle_media_request(self, text: str, entity: Optional[str] = None, img_path: Optional[str] = None):
+        """Process media playback request or control command via MediaAgent."""
+        if not self.media_agent:
+            self._speak_and_record("My media system is not currently configured.", img_path)
+            return
+
+        lower = text.lower().strip()
+
+        # 1. Pause command
+        if re.search(r"^(pause|pause\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
+            if self.media_agent.is_playing():
+                ok = self.media_agent.pause()
+                msg = "Music paused." if ok else "I could not pause the music."
+            else:
+                msg = "There is no music playing right now."
+            self._speak_and_record(msg, img_path)
+            return
+
+        # 2. Resume command
+        if re.search(r"^(resume|resume\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
+            if self.media_agent.get_state() == MediaState.PAUSED:
+                ok = self.media_agent.resume()
+                msg = "Resuming playback." if ok else "I could not resume playback."
+            else:
+                msg = "There is no paused music to resume."
+            self._speak_and_record(msg, img_path)
+            return
+
+        # 3. Stop command
+        if re.search(r"^(stop|stop\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
+            self.media_agent.stop()
+            self._speak_and_record("Music stopped.", img_path)
+            return
+
+        # 4. Play query
+        query_to_play = entity if entity else re.sub(r"^(play|stream|listen to)\s+", "", text, flags=re.IGNORECASE).strip()
+        query_to_play = re.sub(r"\s+(on|from)\s+youtube$", "", query_to_play, flags=re.IGNORECASE).strip()
+        if not query_to_play or query_to_play.lower() in ("a song", "music", "something", "track", "youtube"):
+            query_to_play = text
+
+        self.state_manager.set_state(BotStates.THINKING, "Searching media...")
+        self.state_manager.sound_manager.start_thinking_sound_loop()
+
+        try:
+            resp = self.media_agent.play_query(query_to_play)
+            spoken_text = resp.message if hasattr(resp, "message") else str(resp)
+        except Exception:
+            spoken_text = "Media playback encountered an error."
+
+        self.state_manager.sound_manager.stop_thinking_sound_loop()
+        self._speak_and_record(spoken_text, img_path)
 
     def _speak_and_record(self, text: str, img_path: str = None):
         """Helper to send a message to TTS, screen, and session memory."""

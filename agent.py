@@ -175,6 +175,22 @@ class BotGUI:
             ocr=self.ocr_engine,
         )
 
+        # Media Subsystem (Phase 8 Production Integration)
+        try:
+            from tools.media_search import MockMediaSearch
+            from tools.media_player import SystemMediaPlayer
+            from agents.media_agent import MediaAgent
+
+            self.media_search = MockMediaSearch()
+            self.media_player = SystemMediaPlayer()
+            self.media_agent = MediaAgent(
+                media_search=self.media_search,
+                media_player=self.media_player,
+            )
+        except Exception as e:
+            print(f"[MEDIA] MediaAgent initialization skipped/failed: {e}", flush=True)
+            self.media_agent = None
+
         # Orchestrator
         self.orchestrator = Orchestrator(
             state_manager=self.state_manager,
@@ -182,6 +198,7 @@ class BotGUI:
             system_prompt=SYSTEM_PROMPT,
             intent_router=self.intent_router,
             vision_agent=self.vision_agent,
+            media_agent=self.media_agent,
             tts_enqueue_callback=self._enqueue_tts,
             stream_text_callback=self.append_to_text,
             camera_callback=self.capture_image,
