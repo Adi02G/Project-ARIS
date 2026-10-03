@@ -399,8 +399,9 @@ class Orchestrator:
         else:
             result_text = self.vision_agent.capture_and_analyze(prompt=text)
             final_img = getattr(self.vision_agent, "last_captured_path", None) or getattr(
-                self.vision_agent.camera, "last_captured_path", None
+                getattr(self.vision_agent, "camera", None), "last_captured_path", None
             )
+
 
         self.state_manager.sound_manager.stop_thinking_sound_loop()
 
@@ -430,29 +431,39 @@ class Orchestrator:
 
         # 1. Pause command
         if re.search(r"^(please\s+)?(pause|pause\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
-            if self.media_agent.is_playing():
-                ok = self.media_agent.pause()
-                msg = "Music paused." if ok else "I could not pause the music."
-            else:
-                msg = "There is no music playing right now."
+            try:
+                if self.media_agent.is_playing():
+                    ok = self.media_agent.pause()
+                    msg = "Music paused." if ok else "I could not pause the music."
+                else:
+                    msg = "There is no music playing right now."
+            except Exception:
+                msg = "I could not pause the music."
             self._speak_and_record(msg, img_path)
             return
 
         # 2. Resume command
         if re.search(r"^(please\s+)?(resume|unpause|continue|resume\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
-            if self.media_agent.get_state() == MediaState.PAUSED:
-                ok = self.media_agent.resume()
-                msg = "Resuming playback." if ok else "I could not resume playback."
-            else:
-                msg = "There is no paused music to resume."
+            try:
+                if self.media_agent.get_state() == MediaState.PAUSED:
+                    ok = self.media_agent.resume()
+                    msg = "Resuming playback." if ok else "I could not resume playback."
+                else:
+                    msg = "There is no paused music to resume."
+            except Exception:
+                msg = "I could not resume playback."
             self._speak_and_record(msg, img_path)
             return
 
         # 3. Stop command
         if re.search(r"^(please\s+)?(stop|stop\s+(the\s+)?(music|playback|audio|song|track))\b", lower):
-            self.media_agent.stop()
+            try:
+                self.media_agent.stop()
+            except Exception:
+                pass
             self._speak_and_record("Music stopped.", img_path)
             return
+
 
         # 4. Play query
         raw_query = entity if entity else text

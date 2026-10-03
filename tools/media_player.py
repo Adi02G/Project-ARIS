@@ -385,3 +385,11 @@ class SystemMediaPlayer(MediaPlayerInterface):
                 self._instance = None
             self._state = MediaState.STOPPED
             self._current_source = None
+
+    def __del__(self) -> None:
+        """Destructor ensuring native LibVLC handles are released on garbage collection."""
+        try:
+            self.release()
+        except Exception:
+            pass
+

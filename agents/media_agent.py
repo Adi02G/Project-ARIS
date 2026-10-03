@@ -5,6 +5,7 @@ interfaces (MediaSearchInterface and MediaPlayerInterface).
 Maintains complete isolation from audio hardware, concrete player engines, and STT/TTS streams.
 """
 
+import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -62,6 +63,7 @@ class MediaAgent:
         self.media_search = media_search
         self.media_player = media_player
         self._current_track: Optional[MediaResult] = None
+        self._lock = threading.RLock()
 
     def play_query(self, query: str) -> MediaAgentResponse:
         """Search for a media track and initiate playback on the first playable match.
@@ -82,6 +84,13 @@ class MediaAgent:
             )
 
         clean_query = query.strip()
+        if len(clean_query) > 500:
+            return MediaAgentResponse(
+                success=False,
+                message="The media search query is too long. Please provide a shorter song title or artist.",
+                track=None,
+                state=self.get_state(),
+            )
 
         # 2. Search using injected MediaSearchInterface
         try:
@@ -123,32 +132,33 @@ class MediaAgent:
                 state=self.get_state(),
             )
 
-        # 5. Initiate playback through MediaPlayerInterface
-        try:
-            play_success = self.media_player.play(selected_track.source_url)
-        except Exception:
-            play_success = False
+        # 5. Initiate playback through MediaPlayerInterface (synchronized)
+        with self._lock:
+            try:
+                play_success = self.media_player.play(selected_track.source_url)
+            except Exception:
+                play_success = False
 
-        if not play_success:
-            self._current_track = None
+            if not play_success:
+                self._current_track = None
+                return MediaAgentResponse(
+                    success=False,
+                    message=f"Unable to play '{selected_track.title}'.",
+                    track=selected_track,
+                    state=self.get_state(),
+                )
+
+            # 6. Success confirmation
+            self._current_track = selected_track
+            artist_str = f" by {selected_track.artist_or_channel}" if selected_track.artist_or_channel else ""
+            msg = f"Now playing {selected_track.title}{artist_str}."
+
             return MediaAgentResponse(
-                success=False,
-                message=f"Unable to play '{selected_track.title}'.",
+                success=True,
+                message=msg,
                 track=selected_track,
                 state=self.get_state(),
             )
-
-        # 6. Success confirmation
-        self._current_track = selected_track
-        artist_str = f" by {selected_track.artist_or_channel}" if selected_track.artist_or_channel else ""
-        msg = f"Now playing {selected_track.title}{artist_str}."
-
-        return MediaAgentResponse(
-            success=True,
-            message=msg,
-            track=selected_track,
-            state=self.get_state(),
-        )
 
     def play(self, source: str) -> bool:
         """Directly play a media source URL or local file path.
@@ -162,14 +172,15 @@ class MediaAgent:
         if not isinstance(source, str) or not source.strip():
             return False
 
-        try:
-            ok = self.media_player.play(source.strip())
-            if not ok:
+        with self._lock:
+            try:
+                ok = self.media_player.play(source.strip())
+                if not ok:
+                    self._current_track = None
+                return ok
+            except Exception:
                 self._current_track = None
-            return ok
-        except Exception:
-            self._current_track = None
-            return False
+                return False
 
     def pause(self) -> bool:
         """Pause active media playback.
@@ -177,10 +188,11 @@ class MediaAgent:
         Returns:
             bool: True if paused successfully, False if not currently playing.
         """
-        try:
-            return self.media_player.pause()
-        except Exception:
-            return False
+        with self._lock:
+            try:
+                return self.media_player.pause()
+            except Exception:
+                return False
 
     def resume(self) -> bool:
         """Resume paused media playback.
@@ -188,10 +200,11 @@ class MediaAgent:
         Returns:
             bool: True if resumed successfully, False if not currently paused.
         """
-        try:
-            return self.media_player.resume()
-        except Exception:
-            return False
+        with self._lock:
+            try:
+                return self.media_player.resume()
+            except Exception:
+                return False
 
     def stop(self) -> bool:
         """Stop active or paused media playback (idempotent).
@@ -199,13 +212,90 @@ class MediaAgent:
         Returns:
             bool: True if stopped successfully, False otherwise.
         """
-        try:
-            ok = self.media_player.stop()
-            if ok:
-                self._current_track = None
-            return ok
-        except Exception:
-            return False
+        with self._lock:
+            try:
+                ok = self.media_player.stop()
+                if ok:
+                    self._current_track = None
+                return ok
+            except Exception:
+                return False
+
+    def pause_playback(self) -> MediaAgentResponse:
+        """Pause active media playback and return structured status response."""
+        with self._lock:
+            if not self.is_playing():
+                return MediaAgentResponse(
+                    success=False,
+                    message="There is no music playing right now.",
+                    track=self.get_current_track(),
+                    state=self.get_state(),
+                )
+            try:
+                ok = self.media_player.pause()
+                msg = "Music paused." if ok else "I could not pause the music."
+                return MediaAgentResponse(
+                    success=ok,
+                    message=msg,
+                    track=self.get_current_track(),
+                    state=self.get_state(),
+                )
+            except Exception:
+                return MediaAgentResponse(
+                    success=False,
+                    message="Unable to pause music due to an internal player error.",
+                    track=self.get_current_track(),
+                    state=self.get_state(),
+                )
+
+    def resume_playback(self) -> MediaAgentResponse:
+        """Resume paused media playback and return structured status response."""
+        with self._lock:
+            if self.get_state() != MediaState.PAUSED:
+                return MediaAgentResponse(
+                    success=False,
+                    message="There is no paused music to resume.",
+                    track=self.get_current_track(),
+                    state=self.get_state(),
+                )
+            try:
+                ok = self.media_player.resume()
+                msg = "Resuming playback." if ok else "I could not resume playback."
+                return MediaAgentResponse(
+                    success=ok,
+                    message=msg,
+                    track=self.get_current_track(),
+                    state=self.get_state(),
+                )
+            except Exception:
+                return MediaAgentResponse(
+                    success=False,
+                    message="Unable to resume music due to an internal player error.",
+                    track=self.get_current_track(),
+                    state=self.get_state(),
+                )
+
+    def stop_playback(self) -> MediaAgentResponse:
+        """Stop active or paused media playback and return structured status response."""
+        with self._lock:
+            try:
+                ok = self.media_player.stop()
+                if ok:
+                    self._current_track = None
+                msg = "Music stopped." if ok else "I could not stop the music."
+                return MediaAgentResponse(
+                    success=ok,
+                    message=msg,
+                    track=None,
+                    state=self.get_state(),
+                )
+            except Exception:
+                return MediaAgentResponse(
+                    success=False,
+                    message="Unable to stop music due to an internal player error.",
+                    track=None,
+                    state=self.get_state(),
+                )
 
     def is_playing(self) -> bool:
         """Check if media is currently actively playing."""
@@ -230,6 +320,8 @@ class MediaAgent:
 
     def get_current_track(self) -> Optional[MediaResult]:
         """Get the active MediaResult metadata, or None if idle/stopped."""
-        if self.get_state() in (MediaState.IDLE, MediaState.STOPPED, MediaState.ERROR):
-            return None
-        return self._current_track
+        with self._lock:
+            if self.get_state() in (MediaState.IDLE, MediaState.STOPPED, MediaState.ERROR):
+                return None
+            return self._current_track
+
