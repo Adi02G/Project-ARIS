@@ -152,3 +152,180 @@ class MockMediaSearch(MediaSearchInterface):
                     break
 
         return matches
+
+
+try:
+    import yt_dlp
+except ImportError:
+    yt_dlp = None
+
+
+class YouTubeMediaSearch(MediaSearchInterface):
+    """Real YouTube media search provider utilizing yt-dlp's metadata extractor.
+
+    Retrieves structured video metadata and canonical webpage URLs without
+    extracting formats, downloading files, or resolving direct audio streams.
+    """
+
+    DEFAULT_TIMEOUT: float = 5.0
+    MAX_QUERY_LENGTH: int = 500
+    MAX_LIMIT: int = 20
+
+    def __init__(self, timeout: float = DEFAULT_TIMEOUT, ydl_opts: Optional[Dict[str, Any]] = None):
+        """Initialize YouTubeMediaSearch with network timeout and custom extractor options.
+
+        Args:
+            timeout: Network socket timeout in seconds.
+            ydl_opts: Optional dictionary to override yt-dlp options (e.g. for deterministic mocking).
+        """
+        self.timeout = float(timeout)
+        self._ydl_opts_override = ydl_opts
+
+    def _get_ydl_opts(self) -> Dict[str, Any]:
+        """Construct isolated yt-dlp options configured strictly for pure metadata extraction."""
+        if self._ydl_opts_override is not None:
+            return dict(self._ydl_opts_override)
+
+        return {
+            "extract_flat": True,
+            "skip_download": True,
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "socket_timeout": self.timeout,
+            "default_search": "ytsearch",
+            "cachedir": False,
+        }
+
+    def search(self, query: str, limit: int = 1) -> List[MediaResult]:
+        """Search YouTube for metadata matching a query string without extracting media streams.
+
+        Args:
+            query: Natural language search string (song title, artist, keywords).
+            limit: Maximum number of search results to return (clamped between 1 and 20).
+
+        Returns:
+            List[MediaResult]: Structured media metadata records with canonical YouTube webpage URLs.
+            Returns an empty list on invalid input, missing results, or network/extraction errors.
+        """
+        # 1. Rigorous input validation matching project conventions
+        if not isinstance(query, str):
+            return []
+
+        clean_query = query.strip()
+        if not clean_query:
+            return []
+
+        if len(clean_query) > self.MAX_QUERY_LENGTH:
+            return []
+
+        if yt_dlp is None:
+            return []
+
+        clamped_limit = max(1, min(limit, self.MAX_LIMIT))
+        search_target = f"ytsearch{clamped_limit}:{clean_query}"
+        ydl_opts = self._get_ydl_opts()
+
+        # 2. Extract metadata via yt-dlp Python API with isolated error handling
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(search_target, download=False)
+        except Exception:
+            # Handle no internet, DNS errors, timeouts, rate limits cleanly without exposing tracebacks
+            return []
+
+        if not isinstance(info, dict):
+            return []
+
+        entries = info.get("entries")
+        if entries is None:
+            # Single item extraction fallback
+            if info.get("id") and info.get("title"):
+                entries = [info]
+            else:
+                return []
+
+        if not isinstance(entries, list):
+            return []
+
+        # 3. Map YouTube entries into standard MediaResult contract
+        results: List[MediaResult] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+
+            media_id = entry.get("id")
+            title = entry.get("title")
+
+            # Require non-empty string title
+            if not title or not isinstance(title, str) or not title.strip():
+                continue
+
+            # Resolve canonical YouTube webpage URL (MUST NOT be a direct audio stream URL)
+            raw_url = entry.get("webpage_url") or entry.get("url")
+            if raw_url and isinstance(raw_url, str) and raw_url.startswith("http"):
+                canonical_url = raw_url.strip()
+            elif media_id:
+                canonical_url = f"https://www.youtube.com/watch?v={media_id}"
+            else:
+                continue
+
+            # Resolve artist or channel
+            artist_or_channel = (
+                entry.get("uploader")
+                or entry.get("channel")
+                or "YouTube"
+            )
+
+            # Resolve duration if available
+            raw_duration = entry.get("duration")
+            duration: Optional[float] = None
+            if raw_duration is not None:
+                try:
+                    duration = float(raw_duration)
+                    if duration < 0:
+                        duration = None
+                except (ValueError, TypeError):
+                    duration = None
+
+            # Resolve thumbnail URL if available
+            thumbnail_url: Optional[str] = None
+            if entry.get("thumbnail") and isinstance(entry["thumbnail"], str):
+                thumbnail_url = entry["thumbnail"].strip()
+            elif entry.get("thumbnails") and isinstance(entry["thumbnails"], list):
+                for thumb in reversed(entry["thumbnails"]):
+                    if isinstance(thumb, dict) and thumb.get("url"):
+                        thumbnail_url = str(thumb["url"]).strip()
+                        break
+
+            # Structured provider metadata
+            metadata: Dict[str, Any] = {
+                "provider": "youtube",
+                "media_id": str(media_id) if media_id else "",
+                "webpage_url": canonical_url,
+            }
+            if entry.get("view_count") is not None:
+                metadata["view_count"] = entry.get("view_count")
+            if entry.get("channel_id"):
+                metadata["channel_id"] = str(entry.get("channel_id"))
+            if entry.get("channel"):
+                metadata["channel"] = str(entry.get("channel"))
+            if entry.get("uploader"):
+                metadata["uploader"] = str(entry.get("uploader"))
+
+            media_result = MediaResult(
+                title=title.strip(),
+                artist_or_channel=str(artist_or_channel).strip(),
+                source_url=canonical_url,
+                source_type="youtube",
+                duration=duration,
+                thumbnail_url=thumbnail_url,
+                metadata=metadata,
+            )
+            results.append(media_result)
+
+            if len(results) >= clamped_limit:
+                break
+
+        return results
+
