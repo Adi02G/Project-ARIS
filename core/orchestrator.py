@@ -375,7 +375,10 @@ class Orchestrator:
 
         except Exception as e:
             print(f"[ORCHESTRATOR ERROR] {e}", flush=True)
+            self.state_manager.sound_manager.stop_thinking_sound_loop()
             self.state_manager.set_state(BotStates.ERROR, "Brain Freeze!")
+            self._speak_and_record("I encountered an error trying to process that.", img_path)
+
 
     def _handle_vision_request(self, text: str, img_path: Optional[str] = None):
         """Process visual query via VisionAgent with natural language speech response."""

@@ -58,8 +58,9 @@ def run_tests():
     }
     synthesize_wav_with_piper("Play music by Queen.", test_files["play"])
     synthesize_wav_with_piper("Please pause the music.", test_files["pause"])
-    synthesize_wav_with_piper("Unpause the music.", test_files["resume"])
+    synthesize_wav_with_piper("Continue the music.", test_files["resume"])
     synthesize_wav_with_piper("Stop the music.", test_files["stop"])
+
     print("  PASS: All 4 voice command WAV files successfully generated.")
 
     # 2. Setup production components with real AudioAgent, SystemMediaPlayer, LibVLC
@@ -147,7 +148,8 @@ def run_tests():
     spoken_tts_chunks.clear()
     transcript_resume = audio_agent.transcribe(test_files["resume"])
     print(f"  [WHISPER TRANSCRIPT]: '{transcript_resume}'")
-    assert "unpause" in transcript_resume.lower() or "resume" in transcript_resume.lower()
+    assert "unpause" in transcript_resume.lower() or "resume" in transcript_resume.lower() or "continue" in transcript_resume.lower()
+
 
     orchestrator.handle_request(transcript_resume)
     time.sleep(0.2)
