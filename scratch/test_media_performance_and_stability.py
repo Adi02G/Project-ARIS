@@ -211,6 +211,7 @@ def main():
             orchestrator.handle_request("stop music")
             time.sleep(0.02)
 
+        time.sleep(0.5)
         gc.collect()
         final_rss = get_process_rss_mb()
         final_threads = threading.active_count()

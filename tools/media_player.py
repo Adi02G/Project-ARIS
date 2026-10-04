@@ -11,6 +11,7 @@ from enum import Enum
 import importlib
 import os
 import threading
+import time
 from typing import List, Optional, Tuple
 
 
@@ -193,6 +194,7 @@ class SystemMediaPlayer(MediaPlayerInterface):
         self._lock = threading.Lock()
         self._state: MediaState = MediaState.IDLE
         self._current_source: Optional[str] = None
+        self._last_play_time: float = 0.0
         self._instance = None
         self._player = None
         self._vlc = self._load_vlc()
@@ -267,7 +269,15 @@ class SystemMediaPlayer(MediaPlayerInterface):
                     self._current_source = None
                     return False
 
+                # Brief bounded wait for LibVLC engine to acknowledge start of media (leave Stopped/Ended)
+                if self._vlc is not None:
+                    for _ in range(25):
+                        if self._player.get_state() not in (self._vlc.State.Stopped, self._vlc.State.Ended):
+                            break
+                        time.sleep(0.01)
+
                 self._current_source = clean_source
+                self._last_play_time = time.time()
                 self._state = MediaState.PLAYING
                 return True
             except Exception:
@@ -280,11 +290,17 @@ class SystemMediaPlayer(MediaPlayerInterface):
         with self._lock:
             if not self._player:
                 return False
-            if self._get_vlc_state_locked() != MediaState.PLAYING:
+            if self._get_vlc_state_locked() != MediaState.PLAYING and self._state != MediaState.PLAYING:
                 return False
 
             try:
                 self._player.set_pause(1)
+                # Bounded confirmation: poll every 10ms, maximum 250ms
+                if self._vlc is not None:
+                    for _ in range(25):
+                        if self._player.get_state() == self._vlc.State.Paused:
+                            break
+                        time.sleep(0.01)
                 self._state = MediaState.PAUSED
                 return True
             except Exception:
@@ -296,11 +312,18 @@ class SystemMediaPlayer(MediaPlayerInterface):
         with self._lock:
             if not self._player:
                 return False
-            if self._get_vlc_state_locked() != MediaState.PAUSED:
+            if self._get_vlc_state_locked() != MediaState.PAUSED and self._state != MediaState.PAUSED:
                 return False
 
             try:
                 self._player.set_pause(0)
+                # Bounded confirmation: poll every 10ms, maximum 250ms
+                if self._vlc is not None:
+                    for _ in range(25):
+                        if self._player.get_state() in (self._vlc.State.Playing, self._vlc.State.Buffering):
+                            break
+                        time.sleep(0.01)
+                self._last_play_time = time.time()
                 self._state = MediaState.PLAYING
                 return True
             except Exception:
@@ -329,8 +352,8 @@ class SystemMediaPlayer(MediaPlayerInterface):
         if not self._player or self._vlc is None:
             return self._state
 
-        # If currently in explicit ERROR or IDLE state, do not let an inactive VLC player override it
-        if self._state in (MediaState.ERROR, MediaState.IDLE):
+        # If currently in explicit ERROR, IDLE, or PAUSED state, do not let an inactive VLC player override it
+        if self._state in (MediaState.ERROR, MediaState.IDLE, MediaState.PAUSED):
             return self._state
 
         try:
@@ -338,10 +361,16 @@ class SystemMediaPlayer(MediaPlayerInterface):
             if v_state == self._vlc.State.Playing:
                 self._state = MediaState.PLAYING
             elif v_state == self._vlc.State.Paused:
-                self._state = MediaState.PAUSED
-            elif v_state in (self._vlc.State.Stopped, self._vlc.State.Ended):
-                self._state = MediaState.STOPPED
-                self._current_source = None
+                # Protect active PLAYING state from transient stale Paused state right after resume
+                if self._state != MediaState.PLAYING:
+                    self._state = MediaState.PAUSED
+            elif v_state in (self._vlc.State.Ended, self._vlc.State.Stopped):
+                # Protect active PLAYING state from transient pre-buffering Ended/Stopped states
+                if self._state == MediaState.PLAYING and (time.time() - self._last_play_time) < 0.8:
+                    pass
+                else:
+                    self._state = MediaState.STOPPED
+                    self._current_source = None
             elif v_state == self._vlc.State.Error:
                 self._state = MediaState.ERROR
                 self._current_source = None

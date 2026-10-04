@@ -36,6 +36,8 @@ TESTS = [
     ("scratch/test_media_performance_and_stability.py", 30),
     ("scratch/test_media_resolver.py", 30),
     ("scratch/test_real_youtube_resolver.py", 45),
+    # Phase 8.14 Dedicated E2E
+    ("scratch/test_phase_8_14_voice_online_e2e.py", 120),
     # Phase 7 isolation
     ("scratch/test_ocr.py", 30),
 ]
@@ -58,10 +60,11 @@ def main():
             )
             elapsed = time.perf_counter() - t0
             passed = (proc.returncode == 0)
-            status_str = "PASS" if passed else "FAIL"
+            status_str = "PASS" if passed else f"FAIL (code={proc.returncode})"
             results.append((test_file, passed, elapsed, proc.stdout, proc.stderr))
             print(f"  -> {status_str} in {elapsed:.2f}s")
             if not passed:
+                print(f"--- RETURN CODE: {proc.returncode} ---")
                 print("--- STDOUT ---")
                 print(proc.stdout[-1500:] if len(proc.stdout) > 1500 else proc.stdout)
                 print("--- STDERR ---")

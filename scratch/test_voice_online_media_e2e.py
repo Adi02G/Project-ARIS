@@ -104,7 +104,10 @@ def test_voice_online_media_e2e():
         assert "now playing" in spoken_tts[-1].lower() and "starboy" in spoken_tts[-1].lower()
 
         # Verify LibVLC playback
-        time.sleep(0.4)
+        for _ in range(15):
+            if player.is_playing() or player.get_state() == MediaState.PLAYING:
+                break
+            time.sleep(0.1)
         assert player.is_playing() is True or player.get_state() == MediaState.PLAYING
         source = player.get_current_source()
         assert source and source.startswith("https://")

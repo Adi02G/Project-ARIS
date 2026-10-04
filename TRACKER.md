@@ -13,10 +13,10 @@
 
 | Attribute | Status / Value |
 | :--- | :--- |
-| **Current Phase** | **Phase 7 — Vision Agent** |
-| **Overall Progress** | `[~] In Progress (Phase 6 Completed -> Entering Phase 7)` |
-| **Current Step** | Step 7.1 — Create `agents/vision_agent.py` and decouple camera and vision analysis |
-| **Next Action** | Extract OpenCV / Pi camera capture and Moondream model pipeline into `agents/vision_agent.py` |
+| **Current Phase** | **Phase 8 — Media Agent (COMPLETE / FROZEN)** |
+| **Overall Progress** | `[x] Phase 8 Complete and Frozen -> Ready for Phase 9 (Memory System)` |
+| **Current Step** | Phase 8.15 — Final Media Agent Sign-Off & Freeze Complete |
+| **Next Action** | Ready for Phase 9 — Memory System |
 | **Active Blockers** | None |
 
 ### Status Key
@@ -81,7 +81,7 @@
   - [x] Local vision model integration (`moondream`)
   - [x] Voice-triggered vision queries ("What am I holding?", "Describe the scene")
 
-- [ ] **Phase 8: Media Agent**
+- [x] **Phase 8: Media Agent (STATUS: COMPLETE / FROZEN)**
   - [x] Phase 8A: Media Agent Architecture Audit (`reports/phase_8a_media_agent_architecture_audit.md`)
   - [x] Phase 8.1: Media Player Interface & Mock Implementation (`tools/media_player.py`)
   - [x] Phase 8.2: Media Search Interface, MediaResult & Mock Resolver (`tools/media_search.py`)
@@ -96,6 +96,9 @@
   - [x] Phase 8.11: Media Stream Resolver (`tools/media_resolver.py`, `reports/phase_8_11_media_stream_resolver.md`)
   - [x] Phase 8.12: Online Media Integration (`agents/media_agent.py`, `reports/phase_8_12_online_media_integration.md`)
   - [x] Phase 8.13: Network Resilience (`agents/media_agent.py`, `tools/media_search.py`, `tools/media_resolver.py`, `reports/phase_8_13_network_resilience.md`)
+  - [x] Phase 8.14: Voice Online E2E Validation (`scratch/test_phase_8_14_voice_online_e2e.py`, `reports/phase_8_14_voice_online_e2e.md`)
+  - [x] Phase 8.15: Final Sign-off & Freeze (`reports/phase_8_15_media_final_signoff.md`)
+  - **Summary**: Complete end-to-end voice-controlled media system with native LibVLC backend, decoupled YouTube search and audio stream extraction (zero disk downloads), bounded pause/resume state confirmation (<=250ms), PortAudio hardware coexistence, strict speech purity, and 30/30 passed regression suites. Production code frozen.
 
 
 - [ ] **Phase 9: Memory System**
@@ -249,6 +252,10 @@
 - Phase 8.11: Implemented Media Stream Resolver abstraction (`MediaResolverInterface`), offline mock resolver (`MockMediaResolver`), and real audio-only YouTube stream extractor (`YouTubeMediaResolver` in `tools/media_resolver.py`). Enforced audio-only format selection (`bestaudio[ext=m4a]/bestaudio/ba`, `vcodec=none`), zero filesystem downloads, direct HTTPS stream validation, expiration timestamp extraction, and LibVLC native media MRL compatibility. Verified with 13 deterministic tests, real YouTube resolution benchmark (~2.49s avg latency), and complete Phase 7/8 regression suite.
 - Phase 8.12: Connected `YouTubeMediaSearch` and `YouTubeMediaResolver` to `MediaAgent` via constructor dependency injection. Enforced resolver bypass for local media, strict prevention of YouTube watch URLs reaching `MediaPlayer.play()`, and clean failure handling without raw exception leakage. Verified with 13 deterministic unit tests (0.006s), live YouTube search -> resolve -> LibVLC playback ("Starboy" ~4.2s latency, 0 files downloaded), and voice-driven end-to-end command execution ("Play Starboy on youtube", pause, resume, stop) with verified concurrent PortAudio mic capture coexistence.
 - Phase 8.13: Hardened media pipeline against network failures, DNS errors, timeouts, and malformed inputs. Enforced `retries: 0` in `yt-dlp` options for deterministic bounded timeouts (0.4s – 1.4s), strict rejection of unresolved watch URLs and insecure HTTP streams before playback, state preservation across failed resolution calls, and speech purity with zero leaked stack traces or URLs. Validated with 20 deterministic tests (0.003s), 11 resolver resilience tests (0.009s), real network failure tests, real online failure/recovery cycles (play -> fail -> recover -> play), and full voice pipeline tests with verified PortAudio mic capture coexistence. Maintained 100% pass across all 29 regression test suites.
+
+### [2026-10-05] - Phase 8 Complete & Frozen (Phase 8.14 & Phase 8.15 Final Sign-Off)
+- Phase 8.14: Executed extensive Voice Online End-to-End Validation (`scratch/test_phase_8_14_voice_online_e2e.py`): verified Whisper transcription of real voice audio fixtures, intent routing, YouTube search, direct HTTPS audio stream resolution, and LibVLC playback; verified PortAudio concurrent microphone recording (3,200 frames) and `sounddevice.stop()` isolation; verified voice media controls (`pause`, `resume`, `stop`), 5 consecutive online media sessions, network failure and voice recovery, unresolved watch URL leak prevention, a 10-command rapid stress sequence, and universal TTS purity across 34 spoken messages. Resolved native LibVLC asynchronous pause/resume state races and pre-buffering state clobbering with bounded confirmation loops (<=250ms) and state settling guards in `tools/media_player.py`.
+- Phase 8.15: Conducted final production architecture audit, audio isolation verification, safety audit, and sequential regression testing. Verified 16/16 PASS on `test_system_media_player.py`, PASS on `test_voice_online_media_e2e.py`, 8/8 PASS on `test_phase_8_14_voice_online_e2e.py`, and 30/30 PASS on full regression (`run_phase_8_13_regression.py`, 174s elapsed). Phase 8 is signed off, complete, and frozen. Produced `reports/phase_8_15_media_final_signoff.md`.
 
 
 
