@@ -95,6 +95,7 @@
   - [x] Phase 8.10: YouTube Online Search (`tools/media_search.py`, `scratch/test_youtube_media_search.py`)
   - [x] Phase 8.11: Media Stream Resolver (`tools/media_resolver.py`, `reports/phase_8_11_media_stream_resolver.md`)
   - [x] Phase 8.12: Online Media Integration (`agents/media_agent.py`, `reports/phase_8_12_online_media_integration.md`)
+  - [x] Phase 8.13: Network Resilience (`agents/media_agent.py`, `tools/media_search.py`, `tools/media_resolver.py`, `reports/phase_8_13_network_resilience.md`)
 
 
 - [ ] **Phase 9: Memory System**
@@ -234,7 +235,7 @@
 - Conducted Phase 7.9 performance benchmarking and stress testing: verified ~1.2s total latency (0.014s capture, 1.18s inference, 0.09ms TTS prep), 10/10 consecutive stress passes with zero memory leaks (+2.2MB delta), 5 failure recovery modes, and full regression across all Phase 7 suites.
 - Completed Phase 7.10A Raspberry Pi readiness audit: verified hardware independence via AST import audit, SystemCamera dual-path (rpicam-still / OpenCV), MockCamera verification, camera-absent startup robustness, zero cloud dependencies, and full regression across 9 test suites.
 
-### [2026-10-04] - Phase 8.1–8.12 (Media Subsystem, Online Search, Stream Resolver & Online Playback Integration)
+### [2026-10-04] - Phase 8.1–8.13 (Media Subsystem, Online Streaming, & Network Resilience)
 - Phase 8.1: Created `MediaPlayerInterface` (`tools/media_player.py`) and `MockMediaPlayer` with state machine and full PortAudio isolation.
 - Phase 8.2: Created `MediaSearchInterface`, `MediaResult`, and `MockMediaSearch` (`tools/media_search.py`) with zero hardware coupling.
 - Phase 8.3: Built `SystemMediaPlayer` utilizing native LibVLC (`python-vlc`), strictly isolating media playback from frozen `AudioAgent`'s in-process `sounddevice` stream.
@@ -247,6 +248,7 @@
 - Phase 8.10: Implemented YouTube online search layer (`YouTubeMediaSearch` in `tools/media_search.py`) utilizing `yt-dlp` Python API with `extract_flat=True` and `skip_download=True`. Retrieves structured video metadata and canonical webpage URLs without resolving formats or audio streams. Benchmarked real query search latency (~2.2s avg) and verified 13 deterministic unit tests.
 - Phase 8.11: Implemented Media Stream Resolver abstraction (`MediaResolverInterface`), offline mock resolver (`MockMediaResolver`), and real audio-only YouTube stream extractor (`YouTubeMediaResolver` in `tools/media_resolver.py`). Enforced audio-only format selection (`bestaudio[ext=m4a]/bestaudio/ba`, `vcodec=none`), zero filesystem downloads, direct HTTPS stream validation, expiration timestamp extraction, and LibVLC native media MRL compatibility. Verified with 13 deterministic tests, real YouTube resolution benchmark (~2.49s avg latency), and complete Phase 7/8 regression suite.
 - Phase 8.12: Connected `YouTubeMediaSearch` and `YouTubeMediaResolver` to `MediaAgent` via constructor dependency injection. Enforced resolver bypass for local media, strict prevention of YouTube watch URLs reaching `MediaPlayer.play()`, and clean failure handling without raw exception leakage. Verified with 13 deterministic unit tests (0.006s), live YouTube search -> resolve -> LibVLC playback ("Starboy" ~4.2s latency, 0 files downloaded), and voice-driven end-to-end command execution ("Play Starboy on youtube", pause, resume, stop) with verified concurrent PortAudio mic capture coexistence.
+- Phase 8.13: Hardened media pipeline against network failures, DNS errors, timeouts, and malformed inputs. Enforced `retries: 0` in `yt-dlp` options for deterministic bounded timeouts (0.4s – 1.4s), strict rejection of unresolved watch URLs and insecure HTTP streams before playback, state preservation across failed resolution calls, and speech purity with zero leaked stack traces or URLs. Validated with 20 deterministic tests (0.003s), 11 resolver resilience tests (0.009s), real network failure tests, real online failure/recovery cycles (play -> fail -> recover -> play), and full voice pipeline tests with verified PortAudio mic capture coexistence. Maintained 100% pass across all 29 regression test suites.
 
 
 

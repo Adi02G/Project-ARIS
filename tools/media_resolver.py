@@ -221,6 +221,8 @@ class YouTubeMediaResolver(MediaResolverInterface):
             "no_warnings": True,
             "noplaylist": True,
             "socket_timeout": self.timeout,
+            "retries": 0,
+            "fragment_retries": 0,
             "cachedir": False,
         }
 
@@ -260,6 +262,7 @@ class YouTubeMediaResolver(MediaResolverInterface):
                     info = ydl.extract_info(clean_url, download=False)
             except Exception:
                 # Catch network failures, timeouts, extraction errors, missing videos
+                print("[MEDIA_RESOLVER] Resolution failure")
                 return None
 
             if not isinstance(info, dict):

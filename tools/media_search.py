@@ -193,6 +193,8 @@ class YouTubeMediaSearch(MediaSearchInterface):
             "no_warnings": True,
             "noplaylist": True,
             "socket_timeout": self.timeout,
+            "retries": 0,
+            "fragment_retries": 0,
             "default_search": "ytsearch",
             "cachedir": False,
         }
@@ -232,6 +234,7 @@ class YouTubeMediaSearch(MediaSearchInterface):
                 info = ydl.extract_info(search_target, download=False)
         except Exception:
             # Handle no internet, DNS errors, timeouts, rate limits cleanly without exposing tracebacks
+            print("[MEDIA_SEARCH] Network failure or search error")
             return []
 
         if not isinstance(info, dict):

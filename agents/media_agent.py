@@ -10,8 +10,22 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from tools.media_player import MediaPlayerInterface, MediaState
-from tools.media_resolver import MediaResolverInterface
+from tools.media_resolver import MediaResolverInterface, is_valid_stream_url
 from tools.media_search import MediaResult, MediaSearchInterface
+
+
+def _is_unresolved_web_url(url: Optional[str]) -> bool:
+    """Check if URL is an unresolved browser webpage URL (e.g. YouTube watch or search)."""
+    if not url or not isinstance(url, str):
+        return False
+    lower = url.strip().lower()
+    return (
+        "youtube.com/watch" in lower
+        or "youtu.be/" in lower
+        or "youtube.com/shorts" in lower
+        or "youtube.com/embed" in lower
+        or "google.com/search" in lower
+    )
 
 
 @dataclass
@@ -101,6 +115,7 @@ class MediaAgent:
         try:
             results = self.media_search.search(clean_query)
         except Exception:
+            print("[MEDIA_SEARCH] Network failure or search exception")
             return MediaAgentResponse(
                 success=False,
                 message="Media search is currently unavailable.",
@@ -143,7 +158,12 @@ class MediaAgent:
             try:
                 if self.media_resolver.can_resolve(selected_track):
                     resolved_track = self.media_resolver.resolve(selected_track)
-                    if not resolved_track or not resolved_track.source_url:
+                    if (
+                        not resolved_track
+                        or not resolved_track.source_url
+                        or not is_valid_stream_url(resolved_track.source_url)
+                    ):
+                        print("[MEDIA_RESOLVER] Resolution failure")
                         return MediaAgentResponse(
                             success=False,
                             message=f"Unable to load the audio stream for '{selected_track.title}'.",
@@ -152,12 +172,32 @@ class MediaAgent:
                         )
                     track_to_play = resolved_track
             except Exception:
+                print("[MEDIA_RESOLVER] Resolution failure")
                 return MediaAgentResponse(
                     success=False,
                     message=f"Unable to load the audio stream for '{selected_track.title}'.",
                     track=selected_track,
                     state=self.get_state(),
                 )
+
+        # Guard: Unresolved web/watch URLs and insecure HTTP streams must NEVER be passed to playback
+        if _is_unresolved_web_url(track_to_play.source_url):
+            print("[MEDIA_RESOLVER] Resolution failure: unresolved web URL rejected")
+            return MediaAgentResponse(
+                success=False,
+                message=f"Unable to load the audio stream for '{selected_track.title}'.",
+                track=selected_track,
+                state=self.get_state(),
+            )
+
+        if track_to_play.source_url.startswith("http://"):
+            print("[MEDIA_RESOLVER] Resolution failure: insecure HTTP stream rejected")
+            return MediaAgentResponse(
+                success=False,
+                message=f"Unable to load the audio stream for '{selected_track.title}'.",
+                track=selected_track,
+                state=self.get_state(),
+            )
 
         # 6. Initiate playback through MediaPlayerInterface (synchronized)
         with self._lock:
@@ -167,6 +207,7 @@ class MediaAgent:
                 play_success = False
 
             if not play_success:
+                print("[MEDIA_PLAYER] Playback failure")
                 self._current_track = None
                 return MediaAgentResponse(
                     success=False,
@@ -200,13 +241,24 @@ class MediaAgent:
         if not isinstance(source, str) or not source.strip():
             return False
 
+        clean_source = source.strip()
+        if _is_unresolved_web_url(clean_source):
+            print("[MEDIA_RESOLVER] Rejection: unresolved web URL rejected from direct play")
+            return False
+
+        if clean_source.startswith("http://"):
+            print("[MEDIA_RESOLVER] Rejection: insecure HTTP stream rejected from direct play")
+            return False
+
         with self._lock:
             try:
-                ok = self.media_player.play(source.strip())
+                ok = self.media_player.play(clean_source)
                 if not ok:
+                    print("[MEDIA_PLAYER] Playback failure")
                     self._current_track = None
                 return ok
             except Exception:
+                print("[MEDIA_PLAYER] Playback failure")
                 self._current_track = None
                 return False
 

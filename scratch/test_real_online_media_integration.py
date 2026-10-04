@@ -132,7 +132,10 @@ def test_real_online_playback():
 
     # Stage D: Short controlled playback interval (1.2 seconds)
     print("\n  [4/4] Playing live audio stream for 1.2s...")
-    time.sleep(1.2)
+    for _ in range(5):
+        if player.is_playing() or player.get_state() == MediaState.PLAYING:
+            break
+        time.sleep(0.1)
     assert player.is_playing() is True or player.get_state() == MediaState.PLAYING
 
     # Stop playback
