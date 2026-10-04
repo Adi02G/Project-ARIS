@@ -94,6 +94,7 @@
   - [x] Phase 8.9: Online Media Architecture & Design Audit (`reports/phase_8_9_online_media_architecture.md`)
   - [x] Phase 8.10: YouTube Online Search (`tools/media_search.py`, `scratch/test_youtube_media_search.py`)
   - [x] Phase 8.11: Media Stream Resolver (`tools/media_resolver.py`, `reports/phase_8_11_media_stream_resolver.md`)
+  - [x] Phase 8.12: Online Media Integration (`agents/media_agent.py`, `reports/phase_8_12_online_media_integration.md`)
 
 
 - [ ] **Phase 9: Memory System**
@@ -233,7 +234,7 @@
 - Conducted Phase 7.9 performance benchmarking and stress testing: verified ~1.2s total latency (0.014s capture, 1.18s inference, 0.09ms TTS prep), 10/10 consecutive stress passes with zero memory leaks (+2.2MB delta), 5 failure recovery modes, and full regression across all Phase 7 suites.
 - Completed Phase 7.10A Raspberry Pi readiness audit: verified hardware independence via AST import audit, SystemCamera dual-path (rpicam-still / OpenCV), MockCamera verification, camera-absent startup robustness, zero cloud dependencies, and full regression across 9 test suites.
 
-### [2026-10-04] - Phase 8.1–8.11 (Media Subsystem, Online Search & Stream Resolver)
+### [2026-10-04] - Phase 8.1–8.12 (Media Subsystem, Online Search, Stream Resolver & Online Playback Integration)
 - Phase 8.1: Created `MediaPlayerInterface` (`tools/media_player.py`) and `MockMediaPlayer` with state machine and full PortAudio isolation.
 - Phase 8.2: Created `MediaSearchInterface`, `MediaResult`, and `MockMediaSearch` (`tools/media_search.py`) with zero hardware coupling.
 - Phase 8.3: Built `SystemMediaPlayer` utilizing native LibVLC (`python-vlc`), strictly isolating media playback from frozen `AudioAgent`'s in-process `sounddevice` stream.
@@ -245,6 +246,7 @@
 - Phase 8.9: Performed comprehensive online media architecture and design audit. Evaluated 5 online streaming approaches (yt-dlp, YouTube Data API v3, ytmusicapi, direct HTTP streams, web proxies). Selected Two-Stage Architecture (Option B: Separated Search & Stream Resolver) with `yt-dlp` audio-only extraction (`bestaudio`) and pure LibVLC playback (`--no-video`). Mapped 12 network failure modes, defined privacy guidelines against URL/token logging, verified Raspberry Pi 5 ARM64 low-power audio streaming feasibility, and structured Phase 8.10–8.15 implementation roadmap.
 - Phase 8.10: Implemented YouTube online search layer (`YouTubeMediaSearch` in `tools/media_search.py`) utilizing `yt-dlp` Python API with `extract_flat=True` and `skip_download=True`. Retrieves structured video metadata and canonical webpage URLs without resolving formats or audio streams. Benchmarked real query search latency (~2.2s avg) and verified 13 deterministic unit tests.
 - Phase 8.11: Implemented Media Stream Resolver abstraction (`MediaResolverInterface`), offline mock resolver (`MockMediaResolver`), and real audio-only YouTube stream extractor (`YouTubeMediaResolver` in `tools/media_resolver.py`). Enforced audio-only format selection (`bestaudio[ext=m4a]/bestaudio/ba`, `vcodec=none`), zero filesystem downloads, direct HTTPS stream validation, expiration timestamp extraction, and LibVLC native media MRL compatibility. Verified with 13 deterministic tests, real YouTube resolution benchmark (~2.49s avg latency), and complete Phase 7/8 regression suite.
+- Phase 8.12: Connected `YouTubeMediaSearch` and `YouTubeMediaResolver` to `MediaAgent` via constructor dependency injection. Enforced resolver bypass for local media, strict prevention of YouTube watch URLs reaching `MediaPlayer.play()`, and clean failure handling without raw exception leakage. Verified with 13 deterministic unit tests (0.006s), live YouTube search -> resolve -> LibVLC playback ("Starboy" ~4.2s latency, 0 files downloaded), and voice-driven end-to-end command execution ("Play Starboy on youtube", pause, resume, stop) with verified concurrent PortAudio mic capture coexistence.
 
 
 

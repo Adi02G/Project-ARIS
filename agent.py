@@ -177,19 +177,30 @@ class BotGUI:
 
         # Media Subsystem (Phase 8 Production Integration)
         try:
-            from tools.media_search import MockMediaSearch
+            media_source = CURRENT_CONFIG.get("media_source", "mock")
+            if media_source in ("online", "youtube"):
+                from tools.media_search import YouTubeMediaSearch
+                from tools.media_resolver import YouTubeMediaResolver
+                self.media_search = YouTubeMediaSearch()
+                self.media_resolver = YouTubeMediaResolver()
+            else:
+                from tools.media_search import MockMediaSearch
+                self.media_search = MockMediaSearch()
+                self.media_resolver = None
+
             from tools.media_player import SystemMediaPlayer
             from agents.media_agent import MediaAgent
 
-            self.media_search = MockMediaSearch()
             self.media_player = SystemMediaPlayer()
             self.media_agent = MediaAgent(
                 media_search=self.media_search,
                 media_player=self.media_player,
+                media_resolver=self.media_resolver,
             )
         except Exception as e:
             print(f"[MEDIA] MediaAgent initialization skipped/failed: {e}", flush=True)
             self.media_agent = None
+
 
         # Orchestrator
         self.orchestrator = Orchestrator(

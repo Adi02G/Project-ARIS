@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from tools.media_player import MediaPlayerInterface, MediaState
+from tools.media_resolver import MediaResolverInterface
 from tools.media_search import MediaResult, MediaSearchInterface
 
 
@@ -53,17 +54,21 @@ class MediaAgent:
         self,
         media_search: MediaSearchInterface,
         media_player: MediaPlayerInterface,
+        media_resolver: Optional[MediaResolverInterface] = None,
     ):
-        """Initialize MediaAgent with injected search and playback implementations.
+        """Initialize MediaAgent with injected search, playback, and optional resolver implementations.
 
         Args:
             media_search: Abstract search provider conforming to MediaSearchInterface.
             media_player: Abstract player engine conforming to MediaPlayerInterface.
+            media_resolver: Optional stream resolver conforming to MediaResolverInterface.
         """
         self.media_search = media_search
         self.media_player = media_player
+        self.media_resolver = media_resolver
         self._current_track: Optional[MediaResult] = None
         self._lock = threading.RLock()
+
 
     def play_query(self, query: str) -> MediaAgentResponse:
         """Search for a media track and initiate playback on the first playable match.
@@ -132,10 +137,32 @@ class MediaAgent:
                 state=self.get_state(),
             )
 
-        # 5. Initiate playback through MediaPlayerInterface (synchronized)
+        # 5. Optional Stream Resolution (e.g. YouTube watch URL -> direct HTTPS stream)
+        track_to_play = selected_track
+        if self.media_resolver is not None:
+            try:
+                if self.media_resolver.can_resolve(selected_track):
+                    resolved_track = self.media_resolver.resolve(selected_track)
+                    if not resolved_track or not resolved_track.source_url:
+                        return MediaAgentResponse(
+                            success=False,
+                            message=f"Unable to load the audio stream for '{selected_track.title}'.",
+                            track=selected_track,
+                            state=self.get_state(),
+                        )
+                    track_to_play = resolved_track
+            except Exception:
+                return MediaAgentResponse(
+                    success=False,
+                    message=f"Unable to load the audio stream for '{selected_track.title}'.",
+                    track=selected_track,
+                    state=self.get_state(),
+                )
+
+        # 6. Initiate playback through MediaPlayerInterface (synchronized)
         with self._lock:
             try:
-                play_success = self.media_player.play(selected_track.source_url)
+                play_success = self.media_player.play(track_to_play.source_url)
             except Exception:
                 play_success = False
 
@@ -148,17 +175,18 @@ class MediaAgent:
                     state=self.get_state(),
                 )
 
-            # 6. Success confirmation
-            self._current_track = selected_track
+            # 7. Success confirmation
+            self._current_track = track_to_play
             artist_str = f" by {selected_track.artist_or_channel}" if selected_track.artist_or_channel else ""
             msg = f"Now playing {selected_track.title}{artist_str}."
 
             return MediaAgentResponse(
                 success=True,
                 message=msg,
-                track=selected_track,
+                track=track_to_play,
                 state=self.get_state(),
             )
+
 
     def play(self, source: str) -> bool:
         """Directly play a media source URL or local file path.
