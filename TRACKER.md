@@ -13,10 +13,10 @@
 
 | Attribute | Status / Value |
 | :--- | :--- |
-| **Current Phase** | **Phase 9 — Memory System** |
-| **Overall Progress** | `[~] In Progress (Phase 8 Complete & Frozen -> Phase 9 Memory System)` |
-| **Current Step** | Phase 9.6 — IntentRouter & Explicit Memory Commands Complete |
-| **Next Action** | Phase 9.7 — Long-Term Fact Extraction & Retrieval (`memory/memory_manager.py`) |
+| **Current Phase** | **Phase 10 — Task Planning** |
+| **Overall Progress** | `[~] In Progress (Phase 9 Complete & Frozen -> Phase 10 Task Planning)` |
+| **Current Step** | Phase 10.2 — Task & Execution Foundation (COMPLETE) |
+| **Next Action** | Phase 10.3 — Deterministic Compound Decomposer & Tool Whitelist Registry (NEXT) |
 | **Active Blockers** | None |
 
 ### Status Key
@@ -114,10 +114,16 @@
   - [x] Phase 9.10: Final Memory System Sign-Off & Freeze (`reports/phase_9_10_memory_final_signoff.md`)
   - **Summary**: Complete dual-tier persistent SQLite memory system with bounded conversation window (10 turns), explicit natural memory commands, conservative automatic declarative fact extraction, centralized privacy firewall, and zero thread/connection leaks. Production code frozen.
 
-- [ ] **Phase 10: Task Planning (NEXT)**
-  - [ ] Create `core/task_planner.py`
-  - [ ] Deconstruct multi-step queries into tool execution plans
-  - [ ] Error recovery and fallback handling
+- [~] **Phase 10: Task Planning (IN PROGRESS)**
+  - [x] Phase 10.1: Task Planning Architecture Audit (`reports/phase_10_1_task_planning_architecture_audit.md`)
+  - [x] Phase 10.2: Task & Step Data Models, State Machine & Mock Handlers (`reports/phase_10_2_task_execution_foundation.md`)
+  - [ ] Phase 10.3: Deterministic Compound Decomposer & Tool Whitelist Registry (NEXT)
+  - [ ] Phase 10.4: LLM-Assisted Planning & Strict Schema Validation
+  - [ ] Phase 10.5: Task Execution Engine & Dependency Pipeline
+  - [ ] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch (Web, Memory, Media, Vision)
+  - [ ] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption
+  - [ ] Phase 10.8: Performance, Concurrency & Edge Profiling
+  - [ ] Phase 10.9: Final Task Planning Sign-Off & Freeze
 
 - [ ] **Phase 11: Raspberry Pi 5 Deployment & Optimization**
   - [ ] OS and hardware peripheral configuration on Pi 5
@@ -471,3 +477,36 @@
 - Production Code Changes: ZERO production changes required in Phase 9.10.
 - Phase 9 Memory System is formally signed off, complete, and frozen. Advanced roadmap to Phase 10 (Task Planning).
 - Produced comprehensive final sign-off report: `reports/phase_9_10_memory_final_signoff.md`.
+
+### [2026-10-06] - Phase 10.1 Complete (Task Planning Architecture Audit)
+- Completed comprehensive architectural audit and design foundation for ARIS Phase 10 (Task Planning).
+- Audited current request flows across single-intent fast paths and compound queries.
+- Identified failure modes on multi-agent chained requests (e.g. search + memory + media).
+- Defined clear architectural boundary: Orchestrator remains conversational master; TaskPlanner coordinates multi-step decomposition and execution.
+- Designed lightweight standard-library conceptual data models (`TaskPlan`, `TaskStep`, `TaskState`).
+- Audited existing tools (`WebSearchTool`, `SystemCamera`, `SystemMediaPlayer`, `YouTubeMediaSearch`, `YouTubeMediaResolver`) and recommended dictionary adapter registry over heavy tool abstractions.
+- Established two-tier hybrid planning approach (deterministic regex rules primary, local LLM fallback with strict schema validation and whitelist enforcement).
+- Verified zero impact on frozen subsystems (Audio, Vision, Media, Memory).
+- ZERO production code changes made.
+- Produced comprehensive report: `reports/phase_10_1_task_planning_architecture_audit.md`.
+
+### [2026-10-06] - Phase 10.2 Complete (Task & Execution Foundation)
+- Established core data contracts, state machine, and sequential execution foundation for ARIS Task Planning (`task/`).
+- Created `task/task_models.py`:
+  - `TaskState` string enum (`PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`) with strict legal transition validation (`LEGAL_STATE_TRANSITIONS`).
+  - `TaskStep` dataclass with parameters, prerequisite step dependencies, state, result, and sanitized error attributes.
+  - `TaskPlan` dataclass with structural validation and Kahn's algorithm DAG cycle detection.
+  - Hard step ceiling `MAX_STEPS = 4` enforced during validation.
+- Created `task/planner_interface.py`: pure abstract contract `plan(user_request) -> TaskPlan`.
+- Created `task/scripted_planner.py`: deterministic test planner mapping query strings and fixture keys to valid/invalid `TaskPlan` fixtures.
+- Created `task/mock_handlers.py`: isolated deterministic mock handlers for `web_search`, `play_media`, `vision`, and `fail_action`.
+- Created `task/plan_executor.py`:
+  - Validates plan invariants prior to execution.
+  - Topologically sorts steps based on dependency DAG.
+  - Sequentially executes steps and populates structured inter-step result context (`context[step_id]["result"]`).
+  - Strict fail-fast behavior: immediately aborts subsequent steps upon any step failure.
+- Created comprehensive test suite `scratch/test_task_planning.py`: 36 / 36 tests passed in 0.019s.
+- Benchmarked micro-overhead: ~1.27 µs creation, ~2.85 µs validation, ~0.013 ms single-step execution, ~0.052 ms 3-step chain execution.
+- Verified frozen subsystems (`mock_camera.py`: 5/5 PASS, `media_player.py`: 13/13 PASS, `memory_interface.py`: 34/34 PASS).
+- ZERO modifications to existing production files in `core/`, `agents/`, `tools/`, or `memory/`.
+- Produced comprehensive report: `reports/phase_10_2_task_execution_foundation.md`.
