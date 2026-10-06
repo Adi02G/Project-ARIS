@@ -120,18 +120,25 @@ Validated TaskPlan (or None)
 
 ---
 
-## 4. Supported Compound Patterns
+## 4. Supported Compound Patterns (Post-Audit Cleaned)
 
-Exactly 4 deterministic, 2-step compound patterns are supported using the actual 10.2 step types:
+Following the targeted pattern audit, a compound pattern is justified **only if Step 2's parameters genuinely depend on Step 1's result**. If Step 2 would behave identically with Step 1 removed, it represents two independent commands and must not be a plan.
 
-| Pattern Name | Step 1 Type | Step 2 Type | Dependency | Example Positive Utterance |
-| :--- | :--- | :--- | :---: | :--- |
-| **Search $\rightarrow$ Play** | `web_search` | `play_media` | `[1]` | *"Search for lofi hip hop then play it"* |
-| **Vision $\rightarrow$ Search** | `vision` | `web_search` | `[1]` | *"Look at this and then search for it"* |
-| **Vision $\rightarrow$ Play** | `vision` | `play_media` | `[1]` | *"Look at this then play music"* |
-| **Search $\rightarrow$ Search** | `web_search` | `web_search` | `[1]` | *"Search for python then search for rust"* |
+Accordingly, exactly **2 deterministic, dependent 2-step compound patterns** are retained:
 
-All patterns map directly to registered capability handlers in `task/mock_handlers.py`. No unsupported handlers were invented.
+| Pattern Name | Step 1 Type | Step 2 Type | Dependency | Required Referential Cue | Example Positive Utterance |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **Search $\rightarrow$ Play** | `web_search` | `play_media` | `[1]` | `"it"`, `"the result"`, `"the song"`, etc. | *"Search for lofi hip hop then play it"* |
+| **Vision $\rightarrow$ Search** | `vision` | `web_search` | `[1]` | `"it"`, `"this"`, `"that"`, `"the object"`, etc. | *"Look at this and then search for it"* |
+
+### Targeted Pattern Audit Verdict Table
+
+| Candidate Pattern | Step 2 Consumes from Step 1 | Required Referential Cue | Verdict | Audit Rationale |
+| :--- | :--- | :---: | :---: | :--- |
+| **Search $\rightarrow$ Play** | Top search result / track title (`selection: "first"`) | **YES** (`"it"`, `"the result"`, etc.) | **KEEP (TIGHTENED)** | Genuinely dependent when referential. Non-referential commands (e.g. *"Search for rock then play bohemian rhapsody"*) are rejected to `None`. |
+| **Vision $\rightarrow$ Search** | Identified visual object / scene description (`selection: "first"`) | **YES** (`"it"`, `"this"`, `"the object"`, etc.) | **KEEP (TIGHTENED)** | Genuinely dependent when referential. Independent searches (e.g. *"Look at this then search for pizza"*) are rejected to `None`. |
+| **Vision $\rightarrow$ Play** | **Nothing** | N/A | **REMOVE** | Step 2 behaves identically without Step 1. Two independent commands; not a valid dependent plan. |
+| **Search $\rightarrow$ Search** | **Nothing** | N/A | **REMOVE** | Searching for topic B does not depend on searching for topic A. Two independent commands; not a valid dependent plan. |
 
 ---
 
@@ -188,18 +195,18 @@ Comprehensive testing was executed via [scratch/test_compound_decomposer.py](fil
 
 | Test Suite / Section | Category | Total Cases | Passed | Failed |
 | :--- | :--- | :---: | :---: | :---: |
-| **Section A** | Positive Golden Corpus | 17 | 17 | 0 |
-| **Section B** | Negative False-Positive Corpus | 26 | 26 | 0 |
+| **Section A** | Positive Golden Corpus (Tightened) | 12 | 12 | 0 |
+| **Section B** | Negative False-Positive Corpus (Expanded) | 40 | 40 | 0 |
 | **Section C** | Memory Safety (Phase 9) | 12 | 12 | 0 |
 | **Section D** | Media Safety (Phase 8) | 10 | 10 | 0 |
 | **Section E** | Phase 4–9 Historical Compatibility | 71 | 71 | 0 |
 | **Section F** | STT Normalization Variants | 5 | 5 | 0 |
 | **Section G** | Determinism (100 Repetitions) | 200 | 200 | 0 |
-| **Section H** | Router Consistency Checks | 4 | 4 | 0 |
+| **Section H** | Router Consistency Checks | 2 | 2 | 0 |
 | **Section I** | Planner Enable Gate | 2 | 2 | 0 |
-| **Section J** | PlanExecutor End-to-End Execution | 4 | 4 | 0 |
+| **Section J** | PlanExecutor End-to-End Execution | 2 | 2 | 0 |
 | **Section K** | Performance Microbenchmarking | 1,000 | 1,000 | 0 |
-| **TOTAL** | **All Sections** | **1,351** | **1,351** | **0** |
+| **TOTAL** | **All Sections** | **1,356** | **1,356** | **0** |
 
 ---
 
@@ -289,6 +296,11 @@ Benchmarked over 1,000 consecutive runs using `time.perf_counter()`:
 1. **Two Steps Only:** Phase 10.3 intentionally rejects 3-step or 4-step plans (e.g. *"Look at this, search for it, and play music"*). Multi-step decomposition is deferred to future phases.
 2. **Explicit Cues Required:** Requests relying purely on comma-separated or unpunctuated conjunctions are rejected to prevent false positives.
 3. **No Direct Orchestrator Wiring Yet:** The decomposer is built and validated in isolation. Orchestrator integration will occur under Phase 10.4 after review.
+4. **Vision $\rightarrow$ Search Data Transformation & Result Ranking Limitation:**
+   - **Planning Placeholder:** In Phase 10.3, the search query emitted for the dependent Step 2 of `Vision -> Search` (`{"query": "identified object", "selection": "first"}`) is currently a **planning placeholder** rather than a fully executable real-handler data transformation. In mock/preliminary execution, the handler queries for the literal string placeholder `"identified object"` rather than performing dynamic entity extraction over the Vision visual description (`context[1]["result"]["description"]`).
+   - **Phase 10.6 Specification Requirement:** **Phase 10.6 must define how a Vision result/description is transformed into an actual web-search query.**
+   - **Selection Semantics:** `selection: "first"` has meaningful semantics for selecting a search/media result where supported (e.g., selecting the top ranked item from a structured search list), but does not currently define how arbitrary Vision free-text becomes a ranked or searchable result.
+   - This architectural limitation is fully documented and explicitly isolated; it does NOT block the Phase 10.3 deterministic decomposer cleanup.
 
 ---
 

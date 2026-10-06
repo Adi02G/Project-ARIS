@@ -47,8 +47,33 @@ SEQUENCING_CUES: Tuple[str, ...] = (
 SUPPORTED_COMPOUND_PATTERNS: Dict[Tuple[str, str], str] = {
     ("web_search", "play_media"): "Search -> Play",
     ("vision", "web_search"): "Vision -> Search",
-    ("vision", "play_media"): "Vision -> Play",
-    ("web_search", "web_search"): "Search -> Search",
+}
+
+# Fixed sets of required referential cues for dependent Step 2 actions
+_VISION_REFERENTIAL_CUES: Set[str] = {
+    "it",
+    "this",
+    "that",
+    "them",
+    "the object",
+    "the scene",
+    "more about it",
+    "more about this",
+    "more about that",
+}
+
+_PLAY_REFERENTIAL_CUES: Set[str] = {
+    "it",
+    "this",
+    "that",
+    "the result",
+    "the results",
+    "the song",
+    "the track",
+    "the music",
+    "music",
+    "a song",
+    "",
 }
 
 # Regex to detect memory operations that must NEVER be turned into planner workflows
@@ -349,11 +374,21 @@ class CompoundDecomposer(PlannerInterface):
         is_first_step: bool,
         preceding_step_type: Optional[str] = None,
     ) -> Optional[TaskStep]:
-        """Classify a clause and construct a TaskStep, or return None if unsupported."""
+        """Classify a clause and construct a TaskStep, or return None if unsupported.
+
+        Enforces strict pattern dependency:
+        - Step 1 can be 'vision' or 'web_search'.
+        - Step 2 can ONLY be 'web_search' (following vision) or 'play_media' (following web_search).
+        - Step 2 MUST contain an explicit referential cue pointing back to Step 1's result.
+          Independent queries that do not depend on Step 1 strictly return None.
+        """
         lower = clause.lower().strip()
 
-        # A. Vision Capability
+        # A. Vision Capability (Only permitted as Step 1)
         if any(re.search(pat, lower) for pat in IntentRouter.VISION_PATTERNS) or _VISION_CLEAN_RE.search(lower):
+            if not is_first_step:
+                # Vision cannot consume prior step results in a 2-step plan
+                return None
             prompt = clause.strip()
             return TaskStep(
                 step_id=step_id,
@@ -367,49 +402,48 @@ class CompoundDecomposer(PlannerInterface):
             raw_query = _SEARCH_CLEAN_RE.sub("", clause).strip()
             clean_query = raw_query.strip().rstrip(".?!")
 
-            # Result reference convention: "search for it" / "search for the object"
-            if clean_query.lower() in {"it", "this", "that", "the object", "the scene", "them"}:
-                params = {"query": "identified object", "selection": "first"}
-            elif not clean_query:
-                params = {"query": clause.strip()}
+            if is_first_step:
+                if not clean_query:
+                    clean_query = clause.strip()
+                return TaskStep(
+                    step_id=step_id,
+                    step_type="web_search",
+                    parameters={"query": clean_query},
+                )
             else:
-                params = {"query": clean_query}
+                # Dependent Step 2: Only permitted following vision, and MUST require a referential cue
+                if preceding_step_type != "vision":
+                    return None
+                if clean_query.lower() not in _VISION_REFERENTIAL_CUES:
+                    # Independent search query (e.g. "search for pizza") does not depend on vision result
+                    return None
+                return TaskStep(
+                    step_id=step_id,
+                    step_type="web_search",
+                    parameters={"query": "identified object", "selection": "first"},
+                )
 
-            return TaskStep(
-                step_id=step_id,
-                step_type="web_search",
-                parameters=params,
-            )
-
-        # C. Media Play Capability (Only valid if NOT a media control pause/stop/resume)
+        # C. Media Play Capability (Only permitted as dependent Step 2 following web_search)
         is_media = any(re.search(pat, lower) for pat in IntentRouter.MEDIA_PATTERNS) or _PLAY_CLEAN_RE.search(lower)
         if is_media and not _MEDIA_CONTROL_GUARD_RE.search(lower):
             raw_query = _PLAY_CLEAN_RE.sub("", clause).strip()
             clean_query = raw_query.strip().rstrip(".?!")
 
-            # Result reference convention: "play the result" / "play it"
-            if clean_query.lower() in {
-                "it",
-                "this",
-                "that",
-                "the result",
-                "the results",
-                "the song",
-                "the track",
-                "the music",
-                "music",
-                "a song",
-                "",
-            }:
-                params = {"query": "search result", "selection": "first"}
+            if is_first_step:
+                # Single playback is handled by standard router, not Step 1 of a plan
+                return None
             else:
-                params = {"query": clean_query, "selection": "first"}
-
-            return TaskStep(
-                step_id=step_id,
-                step_type="play_media",
-                parameters=params,
-            )
+                # Dependent Step 2: Only permitted following web_search, and MUST require a referential cue
+                if preceding_step_type != "web_search":
+                    return None
+                if clean_query.lower() not in _PLAY_REFERENTIAL_CUES:
+                    # Independent track query (e.g. "play bohemian rhapsody") does not depend on search result
+                    return None
+                return TaskStep(
+                    step_id=step_id,
+                    step_type="play_media",
+                    parameters={"query": "search result", "selection": "first"},
+                )
 
         # If clause does not match any supported atomic capability, return None
         return None

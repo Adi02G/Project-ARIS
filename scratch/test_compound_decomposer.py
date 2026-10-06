@@ -50,13 +50,14 @@ class TestCompoundDecomposer(unittest.TestCase):
     # =========================================================================
 
     def test_positive_search_then_play(self):
-        """Pattern 1: Search -> Play."""
+        """Pattern 1: Search -> Play (Referential)."""
         cases = [
             ("Search for lofi hip hop then play it", "lofi hip hop", "search result"),
             ("Search for jazz radio and then play the result", "jazz radio", "search result"),
             ("Search the web for queen tracks after that play the song", "queen tracks", "search result"),
             ("Search online for beethoven once that's done play it", "beethoven", "search result"),
-            ("Search for rock music then play bohemian rhapsody", "rock music", "bohemian rhapsody"),
+            ("search for jazz then play it", "jazz", "search result"),
+            ("search for jazz then play the result", "jazz", "search result"),
         ]
 
         for query, exp_q1, exp_q2 in cases:
@@ -84,9 +85,10 @@ class TestCompoundDecomposer(unittest.TestCase):
             plan.validate()
 
     def test_positive_vision_then_search(self):
-        """Pattern 2: Vision -> Search."""
+        """Pattern 2: Vision -> Search (Referential)."""
         cases = [
             ("Look at this then search for it", "look at this", "identified object"),
+            ("look at this then search for it", "look at this", "identified object"),
             ("Look at this and then search the web for it", "look at this", "identified object"),
             ("Take a picture after that search online for it", "take a picture", "identified object"),
             ("Describe what you see once that's done search for it", "describe what you see", "identified object"),
@@ -115,58 +117,59 @@ class TestCompoundDecomposer(unittest.TestCase):
 
             plan.validate()
 
-    def test_positive_vision_then_play(self):
-        """Pattern 3: Vision -> Play."""
-        cases = [
-            ("Look at this then play music", "look at this", "search result"),
-            ("Take a picture and then play a song about it", "take a picture", "search result"),
-            ("Look at this after that play the track", "look at this", "search result"),
-            ("What is in front of me then play lofi beats", "what is in front of me", "lofi beats"),
+    def test_referential_boundary_permanent_fixtures(self):
+        """Permanent positive and negative regression tests for referential boundaries."""
+        # 1. Negative boundary fixtures: MUST return None
+        negatives = [
+            "search for jazz then play that song by Miles Davis",
+            "look at this then search for this recipe",
+            "search for rock then play the song Thunderstruck",
         ]
+        for query in negatives:
+            self.assertIsNone(
+                self.decomposer.decompose(query),
+                f"Negative regression failed: '{query}' should return None",
+            )
 
-        for query, exp_prompt, exp_play_q in cases:
-            plan = self.decomposer.decompose(query)
-            self.assertIsNotNone(plan, f"Failed to decompose positive query: '{query}'")
-            self.assertEqual(len(plan.steps), 2)
+        # 2. Positive boundary fixtures: MUST produce valid TaskPlans
+        # Fixture 1: "search for jazz then play it"
+        p1 = self.decomposer.decompose("search for jazz then play it")
+        self.assertIsNotNone(p1, "Decomposition failed for 'search for jazz then play it'")
+        self.assertEqual(len(p1.steps), 2)
+        self.assertEqual(p1.steps[0].step_type, "web_search")
+        self.assertEqual(p1.steps[0].parameters.get("query"), "jazz")
+        self.assertEqual(p1.steps[0].dependencies, [])
+        self.assertEqual(p1.steps[1].step_type, "play_media")
+        self.assertEqual(p1.steps[1].parameters.get("query"), "search result")
+        self.assertEqual(p1.steps[1].parameters.get("selection"), "first")
+        self.assertEqual(p1.steps[1].dependencies, [1])
+        p1.validate()
 
-            s1 = plan.steps[0]
-            self.assertEqual(s1.step_id, 1)
-            self.assertEqual(s1.step_type, "vision")
-            self.assertEqual(s1.dependencies, [])
+        # Fixture 2: "search for jazz then play the result"
+        p2 = self.decomposer.decompose("search for jazz then play the result")
+        self.assertIsNotNone(p2, "Decomposition failed for 'search for jazz then play the result'")
+        self.assertEqual(len(p2.steps), 2)
+        self.assertEqual(p2.steps[0].step_type, "web_search")
+        self.assertEqual(p2.steps[0].parameters.get("query"), "jazz")
+        self.assertEqual(p2.steps[0].dependencies, [])
+        self.assertEqual(p2.steps[1].step_type, "play_media")
+        self.assertEqual(p2.steps[1].parameters.get("query"), "search result")
+        self.assertEqual(p2.steps[1].parameters.get("selection"), "first")
+        self.assertEqual(p2.steps[1].dependencies, [1])
+        p2.validate()
 
-            s2 = plan.steps[1]
-            self.assertEqual(s2.step_id, 2)
-            self.assertEqual(s2.step_type, "play_media")
-            self.assertEqual(s2.dependencies, [1])
-            self.assertEqual(s2.parameters.get("selection"), "first")
-
-            plan.validate()
-
-    def test_positive_search_then_search(self):
-        """Pattern 4: Search -> Search."""
-        cases = [
-            ("Search for quantum computing then search for neural networks", "quantum computing", "neural networks"),
-            ("Search the web for python and then search for rust", "python", "rust"),
-            ("Search online for mars after that search for jupiter", "mars", "jupiter"),
-        ]
-
-        for query, q1, q2 in cases:
-            plan = self.decomposer.decompose(query)
-            self.assertIsNotNone(plan, f"Failed to decompose positive query: '{query}'")
-            self.assertEqual(len(plan.steps), 2)
-
-            s1 = plan.steps[0]
-            self.assertEqual(s1.step_id, 1)
-            self.assertEqual(s1.step_type, "web_search")
-            self.assertEqual(s1.parameters.get("query"), q1)
-
-            s2 = plan.steps[1]
-            self.assertEqual(s2.step_id, 2)
-            self.assertEqual(s2.step_type, "web_search")
-            self.assertEqual(s2.parameters.get("query"), q2)
-            self.assertEqual(s2.dependencies, [1])
-
-            plan.validate()
+        # Fixture 3: "look at this then search for it"
+        p3 = self.decomposer.decompose("look at this then search for it")
+        self.assertIsNotNone(p3, "Decomposition failed for 'look at this then search for it'")
+        self.assertEqual(len(p3.steps), 2)
+        self.assertEqual(p3.steps[0].step_type, "vision")
+        self.assertEqual(p3.steps[0].parameters.get("prompt"), "look at this")
+        self.assertEqual(p3.steps[0].dependencies, [])
+        self.assertEqual(p3.steps[1].step_type, "web_search")
+        self.assertEqual(p3.steps[1].parameters.get("query"), "identified object")
+        self.assertEqual(p3.steps[1].parameters.get("selection"), "first")
+        self.assertEqual(p3.steps[1].dependencies, [1])
+        p3.validate()
 
     # =========================================================================
     # B. NEGATIVE CORPUS (FALSE-POSITIVE GUARDS)
@@ -213,6 +216,22 @@ class TestCompoundDecomposer(unittest.TestCase):
             "and then",
             "search for cats then",
             "then play music",
+            # Independent commands without result dependencies (NOT a valid plan)
+            "Search for rock music then play bohemian rhapsody",
+            "Look at this then search for pizza",
+            "Take a picture and then search for dogs",
+            "Look at this then play music",
+            "Take a picture and then play a song about it",
+            "Look at this after that play the track",
+            "What is in front of me then play lofi beats",
+            "Search for quantum computing then search for neural networks",
+            "Search the web for python and then search for rust",
+            "Search online for mars after that search for jupiter",
+            "Search for cats then search for dogs",
+            # Non-referential / specific named targets (MUST return None)
+            "search for jazz then play that song by Miles Davis",
+            "look at this then search for this recipe",
+            "search for rock then play the song Thunderstruck",
         ]
 
         for query in negatives:
@@ -440,8 +459,6 @@ class TestCompoundDecomposer(unittest.TestCase):
         cases = [
             ("Search for lofi hip hop then play it", "search for lofi hip hop", Intent.WEB_SEARCH, "play it", Intent.MEDIA_REQUEST),
             ("Look at this and then search for it", "look at this", Intent.VISION_REQUEST, "search for it", Intent.WEB_SEARCH),
-            ("Look at this then play music", "look at this", Intent.VISION_REQUEST, "play music", Intent.MEDIA_REQUEST),
-            ("Search for python then search for rust", "search for python", Intent.WEB_SEARCH, "search for rust", Intent.WEB_SEARCH),
         ]
 
         for compound_query, c1, exp_int1, c2, exp_int2 in cases:
@@ -496,8 +513,6 @@ class TestCompoundDecomposer(unittest.TestCase):
         cases = [
             "Search for lofi then play it",
             "Look at this and then search for it",
-            "Look at this then play music",
-            "Search for python then search for rust",
         ]
 
         for query in cases:
@@ -515,7 +530,7 @@ class TestCompoundDecomposer(unittest.TestCase):
 
     def test_microbenchmark_performance(self):
         """Benchmark decomposition latency over 1,000 iterations."""
-        query = "Search for quantum computing then play lofi beats"
+        query = "Search for lofi hip hop then play it"
 
         # Warm up
         for _ in range(50):
