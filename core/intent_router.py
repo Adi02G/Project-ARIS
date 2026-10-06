@@ -23,6 +23,13 @@ class Intent(str, Enum):
     COMPLEX_MULTI_STEP_TASK = "COMPLEX_MULTI_STEP_TASK"
 
 
+class MemoryAction(str, Enum):
+    SAVE = "memory_save"
+    RECALL = "memory_recall"
+    FORGET = "memory_forget"
+    CLEAR = "memory_clear"
+
+
 INTENT_METADATA = {
     Intent.GENERAL_LOCAL_QUERY: {
         "target_handler": "local_llm",
@@ -103,11 +110,6 @@ class IntentRouter:
         r"\b(what is in front of (you|me)|look and tell|read (the |this )?text|what is this object)\b",
     ]
 
-    MEMORY_PATTERNS = [
-        r"\b(forget everything|reset memory|wipe memory|clear memory|clear conversation)\b",
-        r"\b(remember that|don't forget that|save this to memory|what is my name)\b",
-    ]
-
     SYSTEM_PATTERNS = [
         r"\b(what time is it|current time|what is the time|tell me the time|check time|with time)\b",
         r"\b(battery level|battery status|system status|shutdown system|power off)\b",
@@ -140,6 +142,315 @@ class IntentRouter:
         r"\b(compare .+? and .+? and (summarize|tell me|find))\b",
         r"\b(first .+? then .+?)\b",
     ]
+
+    # Explicit Memory Directives Parser
+    _SAVE_PREFIX_RE = re.compile(
+        r"^(?:please\s+)?(?:"
+        r"remember\s+that|"
+        r"remember|"
+        r"don'?t\s+forget\s+that|"
+        r"don'?t\s+forget|"
+        r"do\s+not\s+forget\s+that|"
+        r"do\s+not\s+forget|"
+        r"save\s+(?:this\s+)?to\s+memory(?:\s+that|:)?|"
+        r"store\s+(?:this\s+)?in\s+memory(?:\s+that|:)?"
+        r")\s+",
+        re.IGNORECASE,
+    )
+
+    def _parse_memory_clear(self, text: str) -> Optional[dict]:
+        """Parse explicit commands to wipe/clear stored memories or conversation history."""
+        lower = text.lower().strip().rstrip(".!")
+
+        # Explicit long-term memory clearing
+        if re.search(
+            r"^(?:please\s+)?(?:clear|delete|wipe|reset|forget)\s+all\s+(?:my\s+)?(?:saved\s+)?memories$",
+            lower,
+        ) or re.search(
+            r"^(?:please\s+)?forget\s+everything\s+(?:you\s+remember\s+about\s+me|about\s+me)$",
+            lower,
+        ) or re.search(
+            r"^(?:please\s+)?(?:delete|clear|wipe)\s+all\s+(?:saved\s+)?memories$",
+            lower,
+        ) or re.search(
+            r"^(?:please\s+)?clear\s+my\s+memories$",
+            lower,
+        ):
+            return {"action": MemoryAction.CLEAR.value, "scope": "all_memories"}
+
+        # Explicit short-term conversation reset
+        if re.search(
+            r"^(?:please\s+)?(?:clear|reset|wipe)\s+(?:our\s+|the\s+)?conversation(?:\s+memory|\s+history)?$",
+            lower,
+        ) or re.search(
+            r"^(?:please\s+)?reset\s+memory$",
+            lower,
+        ):
+            return {"action": MemoryAction.CLEAR.value, "scope": "conversation"}
+
+        return None
+
+    def _parse_memory_recall(self, text: str) -> Optional[dict]:
+        """Parse explicit queries asking what ARIS remembers."""
+        lower = text.lower().strip().rstrip(".?!")
+
+        # 1. Category-specific recall
+        cat_match = re.search(
+            r"^(?:please\s+)?(?:what\s+do\s+you\s+remember|tell\s+me\s+what\s+you\s+remember|what\s+are|what\s+do\s+you\s+know)\s+about\s+my\s+(preferences?|profile|facts?)$",
+            lower,
+        )
+        if not cat_match:
+            cat_match = re.search(
+                r"^(?:what\s+are|tell\s+me)\s+my\s+(preferences?|profile)$",
+                lower,
+            )
+        if cat_match:
+            raw_cat = cat_match.group(1).rstrip("s")
+            return {"action": MemoryAction.RECALL.value, "category": raw_cat, "key": None}
+
+        # 2. Key-specific recall
+        fav_match = re.search(
+            r"^(?:(?:what\s+do\s+you\s+remember\s+about|tell\s+me\s+what\s+you\s+remember\s+about|do\s+you\s+remember|what\s+is|what's)\s+my\s+favorite\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?))$",
+            lower,
+        )
+        if fav_match:
+            item = fav_match.group(1).strip().replace(" ", "_")
+            return {"action": MemoryAction.RECALL.value, "category": "preference", "key": f"favorite_{item}"}
+
+        key_match = re.search(
+            r"^(?:what\s+do\s+you\s+remember\s+about|tell\s+me\s+what\s+you\s+remember\s+about|do\s+you\s+remember)\s+my\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)$",
+            lower,
+        )
+        if key_match:
+            k = key_match.group(1).strip().replace(" ", "_")
+            return {"action": MemoryAction.RECALL.value, "category": None, "key": k}
+
+        prof_match = re.search(
+            r"^(?:what\s+is|what's)\s+my\s+(name|city|location|birthday|age|occupation|job)$",
+            lower,
+        )
+        if prof_match:
+            k = prof_match.group(1).strip()
+            return {"action": MemoryAction.RECALL.value, "category": "profile", "key": k}
+
+        if re.search(r"^(?:who\s+am\s+i|what\s+is\s+my\s+name|what's\s+my\s+name)$", lower):
+            return {"action": MemoryAction.RECALL.value, "category": "profile", "key": "name"}
+
+        # 3. General recall
+        if re.search(
+            r"^(?:please\s+)?(?:what\s+do\s+you\s+remember(?:\s+about\s+me)?|tell\s+me\s+what\s+you\s+remember(?:\s+about\s+me)?|what\s+do\s+you\s+know\s+about\s+me|do\s+you\s+remember\s+(?:anything\s+about\s+me|me)|list\s+(?:my\s+|all\s+)?memories|show\s+(?:my\s+|all\s+)?memories|what\s+memories\s+do\s+you\s+have)$",
+            lower,
+        ):
+            return {"action": MemoryAction.RECALL.value, "category": None, "key": None}
+
+        return None
+
+    def _parse_memory_forget(self, text: str) -> Optional[dict]:
+        """Parse explicit commands to delete or forget a memory."""
+        lower = text.lower().strip().rstrip(".!")
+
+        fav_match = re.search(
+            r"^(?:please\s+)?(?:forget|delete|remove)\s+(?:that\s+)?my\s+favorite\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)(?:\s+(?:is|was)\s+(.+))?$",
+            lower,
+        )
+        if fav_match:
+            k = f"favorite_{fav_match.group(1).strip().replace(' ', '_')}"
+            v = fav_match.group(2).strip() if fav_match.group(2) else None
+            return {"action": MemoryAction.FORGET.value, "key": k, "value": v}
+
+        item_match = re.search(
+            r"^(?:please\s+)?(?:forget|delete|remove)\s+(?:that\s+)?my\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)(?:\s+(?:is|was)\s+(.+))?$",
+            lower,
+        )
+        if item_match:
+            k = item_match.group(1).strip().replace(" ", "_")
+            v = item_match.group(2).strip() if item_match.group(2) else None
+            return {"action": MemoryAction.FORGET.value, "key": k, "value": v}
+
+        city_match = re.search(
+            r"^(?:please\s+)?(?:forget|delete|remove)\s+that\s+i\s+live\s+in\s+(.+)$",
+            lower,
+        )
+        if city_match:
+            return {"action": MemoryAction.FORGET.value, "key": "city", "value": city_match.group(1).strip()}
+
+        pref_match = re.search(
+            r"^(?:please\s+)?(?:forget|delete|remove)\s+that\s+i\s+(?:prefer|like|love)\s+(.+)$",
+            lower,
+        )
+        if pref_match:
+            val = pref_match.group(1).strip()
+            k = "music_preference" if "music" in val else "preference"
+            return {"action": MemoryAction.FORGET.value, "key": k, "value": val}
+
+        target_match = re.search(
+            r"^(?:please\s+)?(?:forget\s+(?:about\s+)?|delete\s+(?:the\s+)?memory\s+(?:about\s+|of\s+)?)(.+)$",
+            lower,
+        )
+        if target_match:
+            target = target_match.group(1).strip()
+            if target:
+                return {"action": MemoryAction.FORGET.value, "target": target}
+
+        return None
+
+    def _parse_memory_save(self, text: str) -> Optional[dict]:
+        """Parse explicit commands to store a new long-term fact or preference."""
+        clean_text = text.strip()
+        lower = clean_text.lower()
+
+        # False-positive guards: questions, casual banter, reminders/tasks, media titles
+        if re.search(r"^(?:do\s+you|can\s+you|did\s+you|will\s+you)\s+remember\b", lower):
+            return None
+        if re.search(r"^remember\s+when\b", lower):
+            return None
+        if re.search(r"^remember\s+to\b", lower):
+            return None
+        if re.search(r"^remember\s+the\s+(?:song|music|track|video|movie|album)\b", lower):
+            return None
+        if clean_text.endswith("?") and not any(k in lower for k in ("password", "wifi", "pin")):
+            return None
+
+        match = self._SAVE_PREFIX_RE.match(clean_text)
+        if not match:
+            return None
+
+        payload = clean_text[match.end():].strip().rstrip(".!")
+        if not payload:
+            return {"action": MemoryAction.SAVE.value, "status": "unparseable", "raw": clean_text}
+
+        # 1. Preferences
+        m = re.match(r"^my\s+favorite\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)\s+(?:is|are)\s+(.+)$", payload, re.IGNORECASE)
+        if m:
+            item = m.group(1).strip().replace(" ", "_").lower()
+            val = m.group(2).strip()
+            return {"action": MemoryAction.SAVE.value, "category": "preference", "key": f"favorite_{item}", "value": val, "status": "valid"}
+
+        m = re.match(r"^(?:i|I)\s+(?:prefer|like|love)\s+(.+)$", payload)
+        if m:
+            val = m.group(1).strip()
+            v_low = val.lower()
+            if "music" in v_low or "genre" in v_low:
+                k = "music_preference"
+            elif "food" in v_low or "dish" in v_low or "cuisine" in v_low:
+                k = "food_preference"
+            elif "color" in v_low:
+                k = "favorite_color"
+            else:
+                k = "preference"
+            return {"action": MemoryAction.SAVE.value, "category": "preference", "key": k, "value": val, "status": "valid"}
+
+        # 2. Profile
+        m = re.match(r"^my\s+name\s+is\s+(.+)$", payload, re.IGNORECASE)
+        if m:
+            return {"action": MemoryAction.SAVE.value, "category": "profile", "key": "name", "value": m.group(1).strip(), "status": "valid"}
+
+        m = re.match(r"^(?:i\s+am|i'm)\s+called\s+(.+)$", payload, re.IGNORECASE)
+        if m:
+            return {"action": MemoryAction.SAVE.value, "category": "profile", "key": "name", "value": m.group(1).strip(), "status": "valid"}
+
+        m = re.match(r"^my\s+nickname\s+is\s+(.+)$", payload, re.IGNORECASE)
+        if m:
+            return {"action": MemoryAction.SAVE.value, "category": "profile", "key": "nickname", "value": m.group(1).strip(), "status": "valid"}
+
+        m = re.match(r"^(?:i\s+live\s+in|my\s+city\s+is|my\s+location\s+is|i\s+am\s+from|i'm\s+from)\s+(.+)$", payload, re.IGNORECASE)
+        if m:
+            return {"action": MemoryAction.SAVE.value, "category": "profile", "key": "city", "value": m.group(1).strip(), "status": "valid"}
+
+        m = re.match(r"^my\s+birthday\s+is\s+(?:on\s+)?(.+)$", payload, re.IGNORECASE)
+        if m:
+            return {"action": MemoryAction.SAVE.value, "category": "profile", "key": "birthday", "value": m.group(1).strip(), "status": "valid"}
+
+        m = re.match(r"^(?:my\s+age\s+is|i\s+am|i'm)\s+(\d+)(?:\s+years\s+old)?$", payload, re.IGNORECASE)
+        if m:
+            return {"action": MemoryAction.SAVE.value, "category": "profile", "key": "age", "value": m.group(1).strip(), "status": "valid"}
+
+        m = re.match(r"^(?:i\s+work\s+as|i'm|i\s+am)\s+(?:a|an)\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)$", payload, re.IGNORECASE)
+        if m:
+            return {"action": MemoryAction.SAVE.value, "category": "profile", "key": "occupation", "value": m.group(1).strip(), "status": "valid"}
+
+        # 3. Facts
+        m = re.match(r"^the\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)\s+(?:is|are)\s+(.+)$", payload, re.IGNORECASE)
+        if m:
+            k = m.group(1).strip().replace(" ", "_").lower()
+            val = m.group(2).strip()
+            return {"action": MemoryAction.SAVE.value, "category": "fact", "key": k, "value": val, "status": "valid"}
+
+        m = re.match(r"^my\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)\s+(?:is|are)\s+(.+)$", payload, re.IGNORECASE)
+        if m:
+            k = m.group(1).strip().replace(" ", "_").lower()
+            val = m.group(2).strip()
+            return {"action": MemoryAction.SAVE.value, "category": "fact", "key": k, "value": val, "status": "valid"}
+
+        # 4. Direct key-value
+        m = re.match(r"^([a-zA-Z_]+)\s*[:=]\s*(.+)$", payload)
+        if m:
+            k = m.group(1).strip().replace(" ", "_").lower()
+            val = m.group(2).strip()
+            return {"action": MemoryAction.SAVE.value, "category": "custom", "key": k, "value": val, "status": "valid"}
+
+        return {"action": MemoryAction.SAVE.value, "status": "unparseable", "raw": clean_text}
+
+    def _match_explicit_memory(self, text: str) -> Optional[IntentResult]:
+        """Deterministically match and parse explicit memory commands."""
+        clean_text = text.strip()
+
+        # 1. Clear check
+        clear_action = self._parse_memory_clear(clean_text)
+        if clear_action:
+            return IntentResult(
+                intent=Intent.MEMORY_REQUEST,
+                confidence=0.98,
+                entity=clear_action.get("scope", "all_memories"),
+                target_handler="memory_manager",
+                requires_internet=False,
+                classification_method="deterministic_memory_clear",
+                actions_needed=[clear_action],
+            )
+
+        # 2. Recall check
+        recall_action = self._parse_memory_recall(clean_text)
+        if recall_action:
+            entity = recall_action.get("key") or recall_action.get("category") or "all"
+            return IntentResult(
+                intent=Intent.MEMORY_REQUEST,
+                confidence=0.98,
+                entity=entity,
+                target_handler="memory_manager",
+                requires_internet=False,
+                classification_method="deterministic_memory_recall",
+                actions_needed=[recall_action],
+            )
+
+        # 3. Forget check
+        forget_action = self._parse_memory_forget(clean_text)
+        if forget_action:
+            entity = forget_action.get("key") or forget_action.get("target") or "unknown"
+            return IntentResult(
+                intent=Intent.MEMORY_REQUEST,
+                confidence=0.98,
+                entity=entity,
+                target_handler="memory_manager",
+                requires_internet=False,
+                classification_method="deterministic_memory_forget",
+                actions_needed=[forget_action],
+            )
+
+        # 4. Save check
+        save_action = self._parse_memory_save(clean_text)
+        if save_action:
+            entity = save_action.get("key") or "unparseable"
+            return IntentResult(
+                intent=Intent.MEMORY_REQUEST,
+                confidence=0.98 if save_action.get("status") == "valid" else 0.85,
+                entity=entity,
+                target_handler="memory_manager",
+                requires_internet=False,
+                classification_method="deterministic_memory_save",
+                actions_needed=[save_action],
+            )
+
+        return None
 
     def __init__(self, llm_manager=None):
         self.llm_manager = llm_manager
@@ -232,10 +543,10 @@ class IntentRouter:
             if re.search(pattern, lower_text):
                 return self._create_result(Intent.VISION_REQUEST, 0.95, clean_text)
 
-        # 2. Memory patterns
-        for pattern in self.MEMORY_PATTERNS:
-            if re.search(pattern, lower_text):
-                return self._create_result(Intent.MEMORY_REQUEST, 0.95, clean_text)
+        # 2. Explicit memory commands (deterministic parsing)
+        mem_res = self._match_explicit_memory(clean_text)
+        if mem_res:
+            return mem_res
 
         # 3. System patterns
         for pattern in self.SYSTEM_PATTERNS:

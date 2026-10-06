@@ -29,6 +29,12 @@ chat_memory.json
 # (Optional: comment this out if you WANT to share your config)
 # config.json
 
+# --- SQLite Memory Database ---
+data/
+*.db
+*.db-wal
+*.db-shm
+
 # --- Temporary/Generated Media ---
 *.wav
 *.mp3

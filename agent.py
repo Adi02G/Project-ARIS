@@ -282,9 +282,16 @@ class BotGUI:
         
         self.save_chat_history()
         
+        if hasattr(self, "orchestrator") and self.orchestrator:
+            try:
+                self.orchestrator.close()
+            except Exception:
+                pass
+
         try:
             self.llm_manager.unload()
         except Exception: pass
+
 
         try:
             self.master.quit()

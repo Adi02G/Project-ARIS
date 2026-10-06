@@ -8,14 +8,16 @@ import datetime
 import json
 import os
 import re
-from typing import Optional
+from typing import Any, Callable, Dict, List, Optional
 from core.state_manager import BotStates, StateManager
 from core.llm_manager import LLMManager
-from core.intent_router import Intent, IntentRouter, IntentResult
+from core.intent_router import Intent, IntentRouter, IntentResult, MemoryAction
 from agents.internet_agent import InternetAgent
 from agents.vision_agent import VisionAgent
 from agents.media_agent import MediaAgent
 from tools.media_player import MediaState
+from memory.memory_manager import MemoryManager
+from memory.privacy_guard import PrivacyViolationError
 
 
 VALID_TOOLS = {"get_time", "search_web", "capture_image"}
@@ -77,6 +79,8 @@ class Orchestrator:
         intent_router: IntentRouter = None,
         vision_agent: VisionAgent = None,
         media_agent: Optional[MediaAgent] = None,
+        memory_manager: Optional[Any] = None,
+        fact_extractor: Optional[Any] = None,
         tts_enqueue_callback=None,
         stream_text_callback=None,
         camera_callback=None,
@@ -92,8 +96,90 @@ class Orchestrator:
         self.stream_text_callback = stream_text_callback
         self.camera_callback = camera_callback
 
-        self.session_memory = []
+        # Memory Manager Initialization (Dependency Injection or Default SQLite)
+        if memory_manager is None:
+            try:
+                from memory.sqlite_memory import SQLiteMemoryStore
+                self.memory_manager = MemoryManager(store=SQLiteMemoryStore())
+            except Exception as e:
+                print(f"[ORCHESTRATOR] MemoryManager SQLite initialization fallback: {e}", flush=True)
+                from memory.mock_memory import MockMemoryStore
+                self.memory_manager = MemoryManager(store=MockMemoryStore())
+        else:
+            self.memory_manager = memory_manager
+
+        # Fact Extractor Initialization (Dependency Injection or Default FactExtractor)
+        if fact_extractor is not None:
+            self.fact_extractor = fact_extractor
+        else:
+            try:
+                from memory.fact_extractor import FactExtractor
+                self.fact_extractor = FactExtractor(
+                    memory_manager=self.memory_manager,
+                    llm_manager=self.llm_manager,
+                )
+            except Exception as e:
+                print(f"[ORCHESTRATOR] FactExtractor initialization fallback: {e}", flush=True)
+                self.fact_extractor = None
+
         self.permanent_memory = [{"role": "system", "content": self.system_prompt}]
+
+    @property
+    def session_memory(self) -> list:
+        """Backward-compatible view of recent conversation turns from MemoryManager."""
+        if not self.memory_manager:
+            return []
+        try:
+            turns = self.memory_manager.get_recent_conversation()
+            res = []
+            for t in turns:
+                res.append({"role": "user", "content": t.user_message})
+                res.append({"role": "assistant", "content": t.assistant_message})
+            return res
+        except Exception:
+            return []
+
+    @session_memory.setter
+    def session_memory(self, value: list) -> None:
+        """Allow resetting or clearing session memory for backward compatibility."""
+        if not value and self.memory_manager:
+            try:
+                self.memory_manager.clear_conversation()
+            except Exception:
+                pass
+
+    def record_turn(self, user_message: str, assistant_message: str, metadata: Optional[dict] = None) -> bool:
+        """Record a complete user <-> assistant conversation turn in MemoryManager."""
+        if not self.memory_manager:
+            return False
+        clean_user = user_message.strip() if user_message else ""
+        clean_assistant = _clean_for_speech(assistant_message)
+        if not clean_user or not clean_assistant:
+            return False
+        try:
+            self.memory_manager.record_conversation_turn(
+                user_message=clean_user,
+                assistant_message=clean_assistant,
+                metadata=metadata,
+            )
+            return True
+        except Exception as e:
+            print(f"[ORCHESTRATOR] Failed to record conversation turn: {e}", flush=True)
+            return False
+
+    def close(self):
+        """Release allocated resources, closing fact extractor and memory manager if active."""
+        if hasattr(self, "fact_extractor") and self.fact_extractor and hasattr(self.fact_extractor, "close"):
+            try:
+                self.fact_extractor.close()
+            except Exception as e:
+                print(f"[ORCHESTRATOR] Error closing fact extractor: {e}", flush=True)
+
+        if self.memory_manager and hasattr(self.memory_manager, "close"):
+            try:
+                self.memory_manager.close()
+            except Exception as e:
+                print(f"[ORCHESTRATOR] Error closing memory manager: {e}", flush=True)
 
     def extract_action(self, text: str) -> dict | None:
         """Extract JSON action object from model response text."""
@@ -150,11 +236,205 @@ class Orchestrator:
 
     def reset_memory(self):
         """Reset conversation session memory."""
-        self.session_memory = []
+        if self.memory_manager:
+            try:
+                self.memory_manager.clear_conversation()
+            except Exception as e:
+                print(f"[ORCHESTRATOR] Failed to clear conversation memory: {e}", flush=True)
         self.permanent_memory = [{"role": "system", "content": self.system_prompt}]
+
+    def _handle_memory_request(
+        self,
+        text: str,
+        intent_result: Any,
+        img_path: Optional[str] = None,
+        record_turn_func: Optional[Callable[[str, str], None]] = None,
+    ) -> None:
+        """Handle explicit deterministic memory commands (Save, Recall, Forget, Clear)."""
+        action_data = intent_result.actions_needed[0] if intent_result.actions_needed else {}
+        action = action_data.get("action", "")
+
+        response_text = ""
+
+        # --- 1. MEMORY CLEAR ---
+        if action == "memory_clear":
+            scope = action_data.get("scope", "all_memories")
+            if scope == "conversation":
+                self.reset_memory()
+                response_text = "Okay, I have cleared our conversation history."
+            else:
+                if self.memory_manager:
+                    try:
+                        self.memory_manager.clear_memories()
+                        response_text = "I have cleared all your saved long-term memories."
+                    except Exception as e:
+                        print(f"[ORCHESTRATOR] Error clearing memories: {e}", flush=True)
+                        response_text = "Sorry, I encountered an issue while clearing memories."
+                else:
+                    response_text = "I don't have active memory storage to clear right now."
+
+        # --- 2. MEMORY SAVE ---
+        elif action == "memory_save":
+            status = action_data.get("status")
+            if status == "unparseable":
+                response_text = (
+                    "I couldn't understand what specific fact or preference to remember. "
+                    "Please say something like 'Remember that my name is Aditya' or 'Remember that my favorite color is blue.'"
+                )
+            elif not self.memory_manager:
+                response_text = "I don't have active memory storage to save that right now."
+            else:
+                category = action_data.get("category", "fact")
+                key = action_data.get("key", "note")
+                value = action_data.get("value", "")
+                try:
+                    existing = self.memory_manager.get_memory_by_key(category, key)
+                    self.memory_manager.upsert_memory(category=category, key=key, value=value)
+                    display_key = key.replace("favorite_", "favorite ").replace("_", " ")
+                    if existing:
+                        response_text = f"I've updated your {display_key}: it is now {value}."
+                    else:
+                        if key == "name":
+                            response_text = f"I will remember that your name is {value}."
+                        elif key == "city":
+                            response_text = f"I will remember that you live in {value}."
+                        elif key.startswith("favorite_"):
+                            response_text = f"I will remember that your {display_key} is {value}."
+                except PrivacyViolationError as e:
+                    print(f"[ORCHESTRATOR] Privacy guard blocked sensitive memory: category={category}, key={key}, reason={e.reason}", flush=True)
+                    response_text = "I can't save passwords or other sensitive credentials as memory."
+                except Exception as e:
+                    print(f"[ORCHESTRATOR] Error saving memory: {e}", flush=True)
+                    response_text = "Sorry, I encountered an error saving that to memory."
+
+        # --- 3. MEMORY RECALL ---
+        elif action == "memory_recall":
+            if not self.memory_manager:
+                response_text = "I don't have access to memory storage right now."
+            else:
+                key = action_data.get("key")
+                category = action_data.get("category")
+                try:
+                    if key:
+                        entry = None
+                        if category:
+                            entry = self.memory_manager.get_memory_by_key(category, key)
+                        if not entry:
+                            for m in self.memory_manager.list_memories():
+                                if m.key.lower() == key.lower():
+                                    entry = m
+                                    break
+                        if entry:
+                            display_key = entry.key.replace("favorite_", "favorite ").replace("_", " ")
+                            if entry.key == "name":
+                                response_text = f"Your name is {entry.value}."
+                            elif entry.key == "city":
+                                response_text = f"You live in {entry.value}."
+                            elif entry.key.startswith("favorite_"):
+                                response_text = f"Your {display_key} is {entry.value}."
+                            else:
+                                response_text = f"I remember that your {display_key} is {entry.value}."
+                        else:
+                            response_text = "I don't have any saved memories about that yet."
+
+                    elif category:
+                        entries = self.memory_manager.list_memories(category=category)
+                        if not entries:
+                            response_text = f"I don't have any saved memories about your {category}s yet."
+                        else:
+                            facts = []
+                            for m in entries:
+                                dk = m.key.replace("favorite_", "favorite ").replace("_", " ")
+                                facts.append(f"your {dk} is {m.value}")
+                            if len(facts) == 1:
+                                facts_str = facts[0]
+                            else:
+                                facts_str = ", ".join(facts[:-1]) + f", and {facts[-1]}"
+                            response_text = f"Here is what I remember about your {category}s: {facts_str}."
+
+                    else:
+                        entries = self.memory_manager.list_memories()
+                        if not entries:
+                            response_text = "I don't have any saved memories about you yet."
+                        else:
+                            facts = []
+                            for m in entries:
+                                dk = m.key.replace("favorite_", "favorite ").replace("_", " ")
+                                if m.key == "name":
+                                    facts.append(f"your name is {m.value}")
+                                elif m.key == "city":
+                                    facts.append(f"you live in {m.value}")
+                                else:
+                                    facts.append(f"your {dk} is {m.value}")
+                            if len(facts) == 1:
+                                facts_str = facts[0]
+                            else:
+                                facts_str = ", ".join(facts[:-1]) + f", and {facts[-1]}"
+                            response_text = f"Here is what I remember: {facts_str}."
+                except Exception as e:
+                    print(f"[ORCHESTRATOR] Error recalling memory: {e}", flush=True)
+                    response_text = "Sorry, I encountered an error retrieving my memories."
+
+        # --- 4. MEMORY FORGET ---
+        elif action == "memory_forget":
+            if not self.memory_manager:
+                response_text = "I don't have access to memory storage right now."
+            else:
+                key = action_data.get("key")
+                val = action_data.get("value")
+                target = action_data.get("target")
+                try:
+                    entries = self.memory_manager.list_memories()
+                    matches = []
+                    if key:
+                        for m in entries:
+                            if m.key.lower() == key.lower():
+                                if val:
+                                    if val.lower() in m.value.lower():
+                                        matches.append(m)
+                                else:
+                                    matches.append(m)
+                    elif target:
+                        norm = target.lower()
+                        for m in entries:
+                            if norm in m.key.lower() or norm in m.value.lower():
+                                matches.append(m)
+
+                    if not matches:
+                        response_text = "I don't have any saved memory about that."
+                    elif len(matches) == 1:
+                        target_entry = matches[0]
+                        self.memory_manager.forget(target_entry.id)
+                        dk = target_entry.key.replace("favorite_", "favorite ").replace("_", " ")
+                        response_text = f"I have forgotten your {dk}."
+                    else:
+                        response_text = "I found multiple memories matching that. Could you please specify which one you would like me to forget?"
+                except Exception as e:
+                    print(f"[ORCHESTRATOR] Error forgetting memory: {e}", flush=True)
+                    response_text = "Sorry, I encountered an error updating my memory."
+
+        else:
+            response_text = "I couldn't process that memory request. Please try asking again."
+
+        self._speak_and_record(response_text, img_path)
+        if record_turn_func:
+            record_turn_func(text, response_text)
 
     def handle_request(self, text: str, img_path: str = None, is_interrupted_func=None):
         """Coordinate LLM reasoning, state updates, tool dispatch, and speech synthesis."""
+        turn_recorded = False
+
+        def _record_completed_turn(user_msg: str, assistant_msg: str):
+            nonlocal turn_recorded
+            if not turn_recorded:
+                success = self.record_turn(user_msg, assistant_msg)
+                turn_recorded = True
+                if success and hasattr(self, "fact_extractor") and self.fact_extractor and intent_result.intent != Intent.MEMORY_REQUEST:
+                    try:
+                        self.fact_extractor.process_turn_async(user_msg, assistant_msg)
+                    except Exception as e:
+                        print(f"[ORCHESTRATOR] Fact extraction dispatch error: {e}", flush=True)
+
         # 1. Classify User Intent
         intent_result = self.intent_router.classify(text, img_path=img_path)
         print(
@@ -166,17 +446,21 @@ class Orchestrator:
 
         # 2. Fast-Path Handling for Specialized Intents
         if intent_result.intent == Intent.MEMORY_REQUEST:
-            lower = text.lower()
-            if any(k in lower for k in ("forget", "reset", "wipe", "clear")):
-                self.reset_memory()
-                self._speak_and_record("Okay, I have wiped our conversation memory.", img_path)
-                return
+            self._handle_memory_request(
+                text=text,
+                intent_result=intent_result,
+                img_path=img_path,
+                record_turn_func=_record_completed_turn,
+            )
+            return
 
         elif intent_result.intent == Intent.SYSTEM_COMMAND:
             lower = text.lower()
             if "time" in lower:
                 now = datetime.datetime.now().strftime("%I:%M %p")
-                self._speak_and_record(f"The current time is {now}.", img_path)
+                time_msg = f"The current time is {now}."
+                self._speak_and_record(time_msg, img_path)
+                _record_completed_turn(text, time_msg)
                 return
 
         elif intent_result.intent == Intent.VISION_REQUEST:
@@ -215,7 +499,9 @@ class Orchestrator:
             final_text = self.llm_manager.chat(synthesis_prompt, model=target_model)
             self.state_manager.sound_manager.stop_thinking_sound_loop()
             self._speak_and_record(final_text, img_path)
+            _record_completed_turn(text, final_text)
             return
+
 
         elif intent_result.intent in (Intent.WEB_SEARCH, Intent.LIVE_INFORMATION):
             # Fast-path web search without LLM action prompt delay
@@ -250,6 +536,7 @@ class Orchestrator:
                 final_text = self.llm_manager.chat(summary_prompt, model=target_model)
                 self.state_manager.sound_manager.stop_thinking_sound_loop()
                 self._speak_and_record(final_text, img_path)
+                _record_completed_turn(text, final_text)
                 return
 
         elif intent_result.intent == Intent.MEDIA_REQUEST:
@@ -266,25 +553,52 @@ class Orchestrator:
         if img_path:
             messages = [{"role": "user", "content": text, "images": [img_path]}]
         else:
+            history_context = ""
+            if self.memory_manager:
+                try:
+                    history_context = self.memory_manager.build_context(
+                        include_conversation=True,
+                        include_memories=True,
+                    )
+                except Exception as e:
+                    print(f"[ORCHESTRATOR] Failed to retrieve conversation context: {e}", flush=True)
+                    history_context = ""
+
             if intent_result.intent == Intent.GENERAL_LOCAL_QUERY:
                 local_prompt = (
                     "You are ARIS, an offline-first multimodal AI assistant. Personality: Helpful, intelligent, concise, responsive. "
                     "Style: Clear and direct. Short sentences. Friendly and proactive. "
                     "Answer the user's question directly in natural conversational language. Do NOT output JSON or action tools."
                 )
-                messages = [{"role": "system", "content": local_prompt}] + self.session_memory + [{"role": "user", "content": text}]
+                if history_context:
+                    system_content = f"{local_prompt}\n\n{history_context}"
+                else:
+                    system_content = local_prompt
+                messages = [
+                    {"role": "system", "content": system_content},
+                    {"role": "user", "content": text},
+                ]
             else:
-                messages = self.permanent_memory + self.session_memory + [{"role": "user", "content": text}]
+                if history_context:
+                    system_content = f"{self.system_prompt}\n\n{history_context}"
+                else:
+                    system_content = self.system_prompt
+                messages = [
+                    {"role": "system", "content": system_content},
+                    {"role": "user", "content": text},
+                ]
 
         full_response = ""
         sentence_buffer = ""
         is_action_mode = False
+        was_interrupted = False
 
         try:
             stream = self.llm_manager.chat_stream(messages, model=target_model)
 
             for chunk in stream:
                 if is_interrupted_func and is_interrupted_func():
+                    was_interrupted = True
                     break
                 content = chunk["message"]["content"]
                 full_response += content
@@ -367,11 +681,14 @@ class Orchestrator:
                         final_text = self.llm_manager.chat(summary_prompt, model=target_model)
                         self.state_manager.sound_manager.stop_thinking_sound_loop()
                         self._speak_and_record(final_text, img_path)
+                        _record_completed_turn(text, final_text)
             else:
                 if self.stream_text_callback:
                     self.stream_text_callback("", newline=True)
                 print(f"[ARIS_DIAG 9] Full LLM response ({len(full_response)} chars):\n{full_response}\n", flush=True)
-                self.session_memory.append({"role": "assistant", "content": full_response})
+                if not was_interrupted:
+                    _record_completed_turn(text, full_response)
+
 
         except Exception as e:
             print(f"[ORCHESTRATOR ERROR] {e}", flush=True)
@@ -504,4 +821,4 @@ class Orchestrator:
             self.stream_text_callback(clean_text, newline=True)
         if self.tts_enqueue_callback:
             self.tts_enqueue_callback(clean_text)
-        self.session_memory.append({"role": "assistant", "content": clean_text})
+
