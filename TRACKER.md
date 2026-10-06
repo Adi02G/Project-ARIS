@@ -510,3 +510,46 @@
 - Verified frozen subsystems (`mock_camera.py`: 5/5 PASS, `media_player.py`: 13/13 PASS, `memory_interface.py`: 34/34 PASS).
 - ZERO modifications to existing production files in `core/`, `agents/`, `tools/`, or `memory/`.
 - Produced comprehensive report: `reports/phase_10_2_task_execution_foundation.md`.
+
+### [2026-10-07] - Phase 10.3 Complete (Deterministic Compound Decomposer)
+- Implemented conservative deterministic compound request decomposer in `task/compound_decomposer.py`.
+- Exposed public functional API: `decompose_compound_request(text: str, check_enabled: bool = False) -> TaskPlan | None`.
+- Implemented `CompoundDecomposer(PlannerInterface)` with `decompose()` and `plan()` methods.
+- Enforced core safety rule: false negatives strictly preferred over false positives (returns `None` if uncertain or unsupported).
+- Enforced explicit sequencing cue requirement (`once that's done`, `after that`, `and then`, `then`). Non-sequencing `and` strictly rejected.
+- Strictly limited to exactly 2-step compound requests (requests with >2 or <2 steps return `None`).
+- Added strict guards for frozen subsystems:
+  - Phase 9 Memory directives (save/remember, recall, forget, clear) on either side strictly return `None`.
+  - Phase 8 Media playback controls (`pause`, `resume`, `unpause`, `stop`) on either side strictly return `None`.
+- Result reference convention adheres to Phase 10.2 schema (`selection: "first"`) without string-template syntax.
+- Mandatory pre-return validation: every plan must pass `plan.validate()` before return; catches `PlanValidationError` and returns `None`.
+- Implemented planner enable gate: `planner.enabled` (default: OFF / False) via `is_planner_enabled()` and `set_planner_enabled()`.
+- Supported Compound Patterns (4):
+  1. `Search -> Play` (`web_search` -> `play_media`, dep: [1])
+  2. `Vision -> Search` (`vision` -> `web_search`, dep: [1])
+  3. `Vision -> Play` (`vision` -> `play_media`, dep: [1])
+  4. `Search -> Search` (`web_search` -> `web_search`, dep: [1])
+- Files Changed:
+  - `task/compound_decomposer.py` (New implementation)
+  - `task/__init__.py` (Updated exports)
+  - `scratch/test_compound_decomposer.py` (New comprehensive test suite)
+  - `scratch/test_task_planning.py` (Updated sys.path)
+  - `reports/phase_10_3_deterministic_decomposer.md` (New report)
+  - `TRACKER.md` (Updated)
+- Test Results:
+  - Positive Fixtures: 17 / 17 passed.
+  - Negative Fixtures: 26 / 26 passed (0 false positives).
+  - Memory Safety Fixtures: 12 / 12 passed (0 leaks).
+  - Media Safety Fixtures: 10 / 10 passed (0 leaks).
+  - Phase 4–9 Compatibility Corpus: 71 historical utterances tested across Phases 4–9.
+  - Unintended Plan Count: ZERO (0) historical utterances converted to TaskPlans.
+  - Determinism Result: PASS (100 repetitions per representative fixture produced 100% identical outputs).
+  - Router Consistency Result: PASS (100% agreement between decomposer step types and `IntentRouter` classifications).
+  - Plan Execution Integration: PASS (`PlanExecutor` executes generated plans to `COMPLETED`).
+  - Performance: 0.122 ms / query (1,000 iterations microbenchmark).
+- Known Limitations:
+  - Supports exactly 2 steps (no 3+ step chaining yet).
+  - Purely deterministic rule-based (no LLM planning).
+  - Decomposer is decoupled and tested in isolation; not yet wired into `Orchestrator.handle_request()` (deferred to Phase 10.4).
+- Production Code Changes: ZERO modifications to frozen production files in `core/`, `agents/`, `tools/`, or `memory/`.
+- Produced comprehensive report: `reports/phase_10_3_deterministic_decomposer.md`.
