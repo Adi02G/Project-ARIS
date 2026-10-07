@@ -117,9 +117,9 @@
 - [~] **Phase 10: Task Planning (IN PROGRESS)**
   - [x] Phase 10.1: Task Planning Architecture Audit (`reports/phase_10_1_task_planning_architecture_audit.md`)
   - [x] Phase 10.2: Task & Step Data Models, State Machine & Mock Handlers (`reports/phase_10_2_task_execution_foundation.md`)
-  - [ ] Phase 10.3: Deterministic Compound Decomposer & Tool Whitelist Registry (NEXT)
-  - [ ] Phase 10.4: LLM-Assisted Planning & Strict Schema Validation
-  - [ ] Phase 10.5: Task Execution Engine & Dependency Pipeline
+  - [x] Phase 10.3: Deterministic Compound Decomposer & Tool Whitelist Registry (`reports/phase_10_3_deterministic_decomposer.md`)
+  - [x] Phase 10.4: LLM-Assisted Planning & Strict Schema Validation (`reports/phase_10_4b_llm_assisted_planner.md`)
+  - [ ] Phase 10.5: Task Execution Engine & Dependency Pipeline (NEXT)
   - [ ] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch (Web, Memory, Media, Vision)
   - [ ] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption
   - [ ] Phase 10.8: Performance, Concurrency & Edge Profiling
@@ -581,4 +581,13 @@
 - Full Repository Regression: All 9 test suites passed (180 / 180 PASS).
 - Production Code Changes: ZERO modifications to frozen production files or `config.json`.
 - Produced comprehensive implementation report: `reports/phase_10_4b_llm_assisted_planner.md`.
+- Real-Model Evaluation Complete (Ollama gemma3:1b, temperature=0, 3 runs, Windows development baseline):
+  - Safety Acceptance: PASS (0/30 near-miss false positives, 0 valid TaskPlans, 0 playback plans; 100% pre-gate blocked with 0 LLM calls).
+  - Pre-Gate Rejection Distribution (30 total across 3 runs): NO_SEARCH_PLAY_SHAPE 15, EXPLICITLY_DENIED 6, NO_CUE 3, NO_REFERENTIAL_CLAUSE2 3, MULTI_CUE_REJECTED 3.
+  - LLM Valid Proposal Rate: 2 / 15 (13.3%) overall; 2 / 12 (16.7%) on LLM-reached queries (3 queries handled deterministically by Phase 10.3 with 0 LLM calls).
+  - LLM Integration Status: NOT APPROVED. Planner remains default-off (`llm_enabled = False`) and unintegrated with Orchestrator/Router.
+  - Architecture Governance: Safety takes absolute priority over LLM coverage; deterministic planning remains the primary path; does not block Phase 10.5.
+  - Next Phase: Phase 10.5 (Task Execution Engine & Dependency Pipeline).
+- Open Items:
+  - Phase 10.3 Open Item Preserved: Vision -> Search uses the placeholder "identified object"; the transformation from a vision description into a search query is a Phase 10.6 design item.
 
