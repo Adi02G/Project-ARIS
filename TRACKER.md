@@ -553,3 +553,32 @@
   - Decomposer is decoupled and tested in isolation; not yet wired into `Orchestrator.handle_request()` (deferred to Phase 10.4).
 - Production Code Changes: ZERO modifications to frozen production files in `core/`, `agents/`, `tools/`, or `memory/`.
 - Produced comprehensive report: `reports/phase_10_3_deterministic_decomposer.md`.
+
+### [2026-10-07] - Phase 10.4b Complete (LLM-Assisted Task Planner with Zero-Trust Hardening)
+- Implemented untrusted, strictly-validated LLM-Assisted Task Planner in `task/llm_planner.py`.
+- Enforced zero-trust principles: LLM is a proposer, not an actor (zero direct tool, agent, memory, or hardware access).
+- Tightened deterministic pre-gate:
+  - Security guards: Phase 9 memory ops, Phase 8 media controls, system/shell commands, reminders, destructive deletions, and prompt injections strictly return `EXPLICITLY_REJECTED`.
+  - Cue requirement: Requires exactly ONE explicit sequencing cue (`once that's done`, `after that`, `and then`, `then`, etc.); >1 cues return `MULTI_CUE_REJECTED`; 0 cues return `NO_CUE`.
+  - Shape requirement: Requires bounded leading search verb in Clause 1 (`search`, `look up`, `find`, `google`) and bounded leading play verb in Clause 2 (`play`, `start`, `put on`).
+  - Clause 2 referential check: Remainder of Clause 2 after the play verb must contain ONLY tokens from frozen `REFERENTIAL_VOCAB: {it, that, this, them, first, one, top, result, results, song, track, the, a}`. Any independent track request returns `NO_REFERENTIAL_CLAUSE2`.
+  - Deterministic precedence: Phase 10.3 decomposer evaluated first; returns `DETERMINISTIC_HANDLED` with 0 provider calls if handled.
+- Two-tier timeout architecture: Client-level socket timeout enforced inside provider; secondary Future backstop (timeout + 0.5s) with non-blocking shutdown.
+- Strict proposal schema validation:
+  - Exactly 2 steps; allowed step types: `web_search` and `play_media` only (no vision).
+  - Explicit rejection of `bool` instances for integers, non-dict parameters, and JSON `NaN`/`Infinity` constants.
+  - `additionalProperties: false` enforced at root and step levels.
+- Strict parameter & token grounding validation:
+  - Step 2 query must strictly equal `"search result"` with `selection: "first"`.
+  - Step 1 search query substantive tokens must be grounded in user utterance tokens (case-insensitive, plural-stemmed).
+- Privacy-safe logging: logs distinct reason codes and request hashes only; never logs raw utterances or proposals.
+- Standalone validator: `validate_llm_proposal()` allows direct inspection and testing of untrusted payloads.
+- Test Suite (`scratch/test_llm_planner.py`):
+  - 27 / 27 unit tests passed in 0.80s.
+  - 71 / 71 historical Phase 4–9 utterances verified with ZERO (0) LLM provider calls.
+  - Tested all 9 schema rules, 5 direct validator injection vectors, and adversarial mock resistance.
+  - Open Holes: NONE.
+- Full Repository Regression: All 9 test suites passed (180 / 180 PASS).
+- Production Code Changes: ZERO modifications to frozen production files or `config.json`.
+- Produced comprehensive implementation report: `reports/phase_10_4b_llm_assisted_planner.md`.
+
