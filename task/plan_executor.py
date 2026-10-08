@@ -179,14 +179,15 @@ class PlanExecutor:
             # D. Execute Step Handler (Fail-Fast Boundary)
             try:
                 result_payload = handler(deepcopy(step.parameters), deepcopy(context))
-                step.result = result_payload
-                step.transition_to(TaskState.COMPLETED)
+                copied_result = deepcopy(result_payload)
                 context[step.step_id] = {
                     "step_id": step.step_id,
                     "step_type": step.step_type,
                     "state": TaskState.COMPLETED,
-                    "result": deepcopy(result_payload),
+                    "result": copied_result,
                 }
+                step.result = result_payload
+                step.transition_to(TaskState.COMPLETED)
             except Exception as exc:
                 error_msg = f"Handler failure in '{step.step_type}': {str(exc)}"
                 logger.error(f"Step {step.step_id} encountered exception: {error_msg}")

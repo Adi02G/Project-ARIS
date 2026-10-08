@@ -119,8 +119,8 @@
   - [x] Phase 10.2: Task & Step Data Models, State Machine & Mock Handlers (`reports/phase_10_2_task_execution_foundation.md`)
   - [x] Phase 10.3: Deterministic Compound Decomposer & Tool Whitelist Registry (`reports/phase_10_3_deterministic_decomposer.md`)
   - [x] Phase 10.4: LLM-Assisted Planning & Strict Schema Validation (`reports/phase_10_4b_llm_assisted_planner.md`)
-  - [ ] Phase 10.5: Task Execution Engine & Dependency Pipeline (NEXT)
-  - [ ] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch (Web, Memory, Media, Vision)
+  - [x] Phase 10.5: Task Execution Engine & Dependency Pipeline (`reports/phase_10_5_task_execution_engine.md`)
+  - [ ] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch (Web, Memory, Media, Vision) (NEXT)
   - [ ] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption
   - [ ] Phase 10.8: Performance, Concurrency & Edge Profiling
   - [ ] Phase 10.9: Final Task Planning Sign-Off & Freeze
@@ -587,7 +587,17 @@
   - LLM Valid Proposal Rate: 2 / 15 (13.3%) overall; 2 / 12 (16.7%) on LLM-reached queries (3 queries handled deterministically by Phase 10.3 with 0 LLM calls).
   - LLM Integration Status: NOT APPROVED. Planner remains default-off (`llm_enabled = False`) and unintegrated with Orchestrator/Router.
   - Architecture Governance: Safety takes absolute priority over LLM coverage; deterministic planning remains the primary path; does not block Phase 10.5.
-  - Next Phase: Phase 10.5 (Task Execution Engine & Dependency Pipeline).
+- Phase 10.5 Complete (Task Execution Engine & Dependency Pipeline):
+  - Validated deterministic execution engine (`scratch/test_task_execution_engine.py`, `reports/phase_10_5_task_execution_engine.md`).
+  - Production Code: Correctness fix applied to `task/plan_executor.py` (reordered result deepcopy before step `COMPLETED` transition, fixing `InvalidStateTransitionError` on non-deepcopyable results); zero changes to frozen subsystems.
+  - Test Suite: 29 / 29 unit tests PASS in 0.098s (including generator, lock, and failing `__deepcopy__` failure tests).
+  - Full Repository Regression: All 10 test suites passed (209 / 209 PASS).
+  - AST Security Audit: 0 forbidden imports or calls; zero `eval`, `exec`, `subprocess`, `os.system`, or `shell=True`.
+  - Context & Parameter Isolation: verified complete state protection against handler mutation via `deepcopy`.
+  - Defensive Invariant Documented: "dependency not COMPLETED" check confirmed unreachable under fail-fast sequential execution; preserved as defensive guardrail.
+  - Real Failure Semantics Verified: dependent steps remain in `TaskState.PENDING` upon prerequisite failure; process never crashes.
+  - Performance (Windows development baseline): 1-step 0.0132 ms / op, 2-step 0.0365 ms / op, 3-step 0.1035 ms / op.
+- Next Phase: Phase 10.6 (Orchestrator Integration & Multi-Agent Dispatch).
 - Open Items:
   - Phase 10.3 Open Item Preserved: Vision -> Search uses the placeholder "identified object"; the transformation from a vision description into a search query is a Phase 10.6 design item.
 
