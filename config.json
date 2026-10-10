@@ -11,5 +11,7 @@
   "input_device": null,
   "input_sample_rate": 44100,
   "tavily_api_key": "",
-  "brave_api_key": ""
+  "brave_api_key": "",
+  "media_enabled": true,
+  "media_source": "online"
 }

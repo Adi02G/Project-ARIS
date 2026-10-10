@@ -191,7 +191,7 @@ def test_media_orchestrator_robustness_suite():
         stream_text_callback=fake_stream,
     )
     orch_no_media.handle_request("play Starboy")
-    msg3 = verify_tts_speech(spoken_messages, "not currently configured")
+    msg3 = verify_tts_speech(spoken_messages, "media playback isn't available")
     assert vision_mock.call_count == 0
     assert internet_mock.call_count == 0
     print(f"  PASS: Missing MediaAgent handled gracefully: '{msg3}'")

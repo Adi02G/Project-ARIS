@@ -35,6 +35,43 @@ ALIASES = {
 }
 
 
+ALLOWED_MEDIA_CONTROL_WORDS = {"pause", "resume", "unpause", "continue", "stop"}
+ALLOWED_MEDIA_CONTROL_SUFFIXES = {
+    "",
+    "music",
+    "the music",
+    "playback",
+    "the playback",
+    "audio",
+    "the audio",
+    "song",
+    "the song",
+    "track",
+    "the track",
+}
+
+
+def _resolve_stop_control_pattern(patterns: Optional[List[str]] = None) -> Optional[re.Pattern]:
+    if patterns is None:
+        patterns = getattr(IntentRouter, "MEDIA_PATTERNS", [])
+    candidates = [
+        p for p in patterns
+        if isinstance(p, str)
+        and p.startswith("^")
+        and "pause" in p
+        and "resume" in p
+        and "unpause" in p
+        and "continue" in p
+        and "stop" in p
+    ]
+    if len(candidates) == 1:
+        return re.compile(candidates[0])
+    return None
+
+
+_DISABLED_MEDIA_STOP_PATTERN: Optional[re.Pattern] = _resolve_stop_control_pattern()
+
+
 def _clean_for_speech(text: str) -> str:
     """Sanitize text before sending to Piper TTS to ensure natural speech.
 
@@ -744,7 +781,24 @@ class Orchestrator:
     def _handle_media_request(self, text: str, entity: Optional[str] = None, img_path: Optional[str] = None):
         """Process media playback request or control command via MediaAgent."""
         if not self.media_agent:
-            self._speak_and_record("My media system is not currently configured.", img_path)
+            norm = text.lower().strip()
+            norm_clean = norm.rstrip(".!?,;:")
+            if re.match(r"^play\b", norm_clean):
+                msg = "Media playback isn't available."
+            else:
+                raw = norm_clean[7:].strip() if norm_clean.startswith("please ") else norm_clean
+                parts = raw.split(None, 1)
+                cmd = parts[0] if parts else ""
+                suf = parts[1].strip() if len(parts) > 1 else ""
+
+                is_valid_control = (
+                    cmd in ALLOWED_MEDIA_CONTROL_WORDS
+                    and suf in ALLOWED_MEDIA_CONTROL_SUFFIXES
+                    and _DISABLED_MEDIA_STOP_PATTERN is not None
+                    and bool(_DISABLED_MEDIA_STOP_PATTERN.fullmatch(norm) or _DISABLED_MEDIA_STOP_PATTERN.fullmatch(norm_clean))
+                )
+                msg = "Nothing is playing right now." if is_valid_control else "Media playback isn't available."
+            self._speak_and_record(msg, img_path)
             return
 
         lower = text.lower().strip().rstrip(".!?,;:")

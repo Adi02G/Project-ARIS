@@ -235,7 +235,7 @@ def run_tests():
     no_media_orchestrator.handle_request("play Starboy")
 
     assert len(spoken_messages) >= 1
-    assert "not currently configured" in spoken_messages[-1].lower()
+    assert "media playback isn't available" in spoken_messages[-1].lower()
     print(f"  PASS: Unconfigured media responded: '{spoken_messages[-1]}'")
 
     # -------------------------------------------------------------------------
