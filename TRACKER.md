@@ -114,16 +114,17 @@
   - [x] Phase 9.10: Final Memory System Sign-Off & Freeze (`reports/phase_9_10_memory_final_signoff.md`)
   - **Summary**: Complete dual-tier persistent SQLite memory system with bounded conversation window (10 turns), explicit natural memory commands, conservative automatic declarative fact extraction, centralized privacy firewall, and zero thread/connection leaks. Production code frozen.
 
-- [~] **Phase 10: Task Planning (IN PROGRESS)**
+- [x] **Phase 10: Task Planning (CLOSED AT PHASE 10.5)**
   - [x] Phase 10.1: Task Planning Architecture Audit (`reports/phase_10_1_task_planning_architecture_audit.md`)
   - [x] Phase 10.2: Task & Step Data Models, State Machine & Mock Handlers (`reports/phase_10_2_task_execution_foundation.md`)
   - [x] Phase 10.3: Deterministic Compound Decomposer & Tool Whitelist Registry (`reports/phase_10_3_deterministic_decomposer.md`)
   - [x] Phase 10.4: LLM-Assisted Planning & Strict Schema Validation (`reports/phase_10_4b_llm_assisted_planner.md`)
   - [x] Phase 10.5: Task Execution Engine & Dependency Pipeline (`reports/phase_10_5_task_execution_engine.md`)
-  - [ ] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch (Web, Memory, Media, Vision) (NEXT)
-  - [ ] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption
-  - [ ] Phase 10.8: Performance, Concurrency & Edge Profiling
-  - [ ] Phase 10.9: Final Task Planning Sign-Off & Freeze
+  - [-] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch — AUDITED, NOT IMPLEMENTED (`reports/phase_10_6_orchestrator_integration_audit.md`)
+  - [-] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption — DEFERRED / NOT IMPLEMENTED
+  - [-] Phase 10.8: Performance, Concurrency & Edge Profiling — DEFERRED / NOT IMPLEMENTED
+  - [-] Phase 10.9: Final Task Planning Sign-Off & Freeze — DEFERRED / CLOSED AT 10.5
+  - **Summary**: Phase 10 closed at Phase 10.5. Phases 10.1–10.5 constitute the committed, tested, unwired task-planning foundation, subject to existing recorded test evidence (209/209 tests PASS). Phase 10.6 was audited across three architectural rounds and concluded with verdict `C — BLOCKED BY EXISTING INTERFACES` (`MediaAgent.play_query()` second-search hazard, unbridged Search -> Play data contract, placeholder Vision -> Search query). Zero Orchestrator integration implemented; `core/orchestrator.py` remains 100% frozen. The next phase has not yet been selected.
 
 - [ ] **Phase 11: Raspberry Pi 5 Deployment & Optimization**
   - [ ] OS and hardware peripheral configuration on Pi 5
@@ -597,7 +598,19 @@
   - Defensive Invariant Documented: "dependency not COMPLETED" check confirmed unreachable under fail-fast sequential execution; preserved as defensive guardrail.
   - Real Failure Semantics Verified: dependent steps remain in `TaskState.PENDING` upon prerequisite failure; process never crashes.
   - Performance (Windows development baseline): 1-step 0.0132 ms / op, 2-step 0.0365 ms / op, 3-step 0.1035 ms / op.
-- Next Phase: Phase 10.6 (Orchestrator Integration & Multi-Agent Dispatch).
-- Open Items:
-  - Phase 10.3 Open Item Preserved: Vision -> Search uses the placeholder "identified object"; the transformation from a vision description into a search query is a Phase 10.6 design item.
+- Phase 10 Closure (Closed at Phase 10.5):
+  - Phase 10 is officially closed at Phase 10.5.
+  - Phases 10.1–10.5 remain the committed, tested, unwired task-planning foundation in the repository, subject to existing recorded test evidence (209 / 209 baseline unit and regression tests passing).
+  - Phase 10.6 (Orchestrator Integration & Multi-Agent Dispatch) was audited across three architectural preflight and change-proposal rounds, but was NOT IMPLEMENTED.
+  - Phase 10.6 Audit Verdict: `C — BLOCKED BY EXISTING INTERFACES` (`reports/phase_10_6_orchestrator_integration_audit.md`).
+  - Key Blockers Documented:
+    1. `MediaAgent.play_query(query)` unconditionally performs its own search; passing a planner-selected result triggers an uncoordinated second search, risking track identity loss.
+    2. Search -> Play has no verified end-to-end data contract through existing public interfaces.
+    3. Vision -> Search uses the placeholder `"identified object"` without a verified query-transformation capability.
+    4. Zero compound workflows are verified as executable end-to-end within the approved file scope to deliver genuine user value beyond existing Phase 8 single-intent routing.
+    5. `play_track(track: MediaResult)` on `MediaAgent` is a documented future design option only; reconsider only when a concrete, useful multi-step user request justifies modifying frozen subsystems.
+    6. Any changes to frozen files require separate explicit approval.
+    7. No implementation, tests, commits, or pushes were performed as part of the Phase 10.6 audit.
+  - No Orchestrator integration was implemented; `core/orchestrator.py` remains 100% frozen and untouched at the Phase 8 Media Switch commit.
+  - The next phase has not yet been selected.
 
