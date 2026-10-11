@@ -119,7 +119,10 @@ class IntentRouter:
         r"\b(play (a )?(song|track|music|lofi|youtube|podcast))\b",
         r"\b(play .+? (on|from) youtube)\b",
         r"^(please\s+)?(pause|resume|unpause|continue|stop)(\s+(the\s+)?(music|playback|audio|song|track))?[.!]?$",
-        r"^(please\s+)?(play\s+(?!with\b|a game\b).+)$",
+        # Note: The sport/game blocklist below is deliberately incomplete; it provides
+        # deterministic safeguards for common physical games/activities while allowing media
+        # queries (e.g. highlights) and passing unlisted sports through to standard routing.
+        r"^(?:please\s+)?(?:(?:can|could)\s+you\s+(?:please\s+)?|i\s+want\s+(?:you\s+)?to\s+)?(play\s+(?!(?:.+?\s+)?with\s+(?:me|us)\s*[.?!]?$)(?!with\b|a\s+game\b|games?\b|chess\b|cards\b|poker\b|(?:football|soccer|basketball|baseball|cricket|tennis|volleyball|badminton|golf)(?!\s+(?:highlights?|match(?:es)?|videos?|clips?|theme|songs?))\b).+)$",
         r"\b(pause music|stop music|resume music|next track)\b",
     ]
 
@@ -571,7 +574,15 @@ class IntentRouter:
         for pattern in self.MEDIA_PATTERNS:
             match = re.search(pattern, lower_text)
             if match:
-                media_query = re.sub(r"^(play|stream|listen to)\s+", "", clean_text, flags=re.IGNORECASE).strip()
+                media_query = re.sub(
+                    r"^(?:please\s+)?(?:(?:can|could)\s+you\s+(?:please\s+)?|i\s+want\s+(?:you\s+)?to\s+)?(play|stream|listen to)\s+",
+                    "",
+                    clean_text,
+                    flags=re.IGNORECASE,
+                ).strip()
+                media_query = media_query.rstrip(".?!").strip()
+                if not media_query:
+                    media_query = clean_text
                 return self._create_result(Intent.MEDIA_REQUEST, 0.90, media_query)
 
         # 7. Complex multi-step task patterns
