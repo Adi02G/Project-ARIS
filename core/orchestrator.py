@@ -559,18 +559,23 @@ class Orchestrator:
                         "role": "system",
                         "content": (
                             "You are ARIS, a helpful voice assistant speaking directly to the user. "
-                            "Using the provided search results, answer the user's question directly and concisely "
-                            "in a natural conversational sentence for speech. "
+                            "Answer the user's question using ONLY facts explicitly supported by the supplied search evidence. "
+                            "Never invent names, titles, dates, numbers, or other factual details. "
+                            "If the supplied evidence does not establish the answer, say that you cannot verify the answer. "
+                            "If sources are contradictory, treat them as unresolved instead of guessing. "
+                            "When only one source supports a factual claim, explicitly qualify the answer with wording such as 'According to one source...'; do not imply that a claim is true merely because it appears in a source. "
+                            "If the question is based on a mistaken premise, clarify it or explain that the premise cannot be verified. "
+                            "Speak in a concise, natural conversational sentence. "
                             "Do NOT output markdown bullet points, asterisks, URLs, or JSON."
                         ),
                     },
-                    {"role": "user", "content": f"RESULT: {search_result}\nUser Question: {text}"},
+                    {"role": "user", "content": f"SEARCH EVIDENCE:\n{search_result}\n\nUser Question: {text}"},
                 ]
                 self.state_manager.set_state(BotStates.THINKING, "Reading search results...")
                 self.state_manager.sound_manager.start_thinking_sound_loop()
 
                 target_model = self.llm_manager.text_model
-                final_text = self.llm_manager.chat(summary_prompt, model=target_model)
+                final_text = self.llm_manager.chat(summary_prompt, model=target_model, options={"temperature": 0.1})
                 self.state_manager.sound_manager.stop_thinking_sound_loop()
                 self._speak_and_record(final_text, img_path)
                 _record_completed_turn(text, final_text)
