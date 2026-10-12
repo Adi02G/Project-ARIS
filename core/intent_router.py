@@ -520,6 +520,39 @@ class IntentRouter:
 
         return None
 
+    _CONTROL_PHRASE_RE_STR = (
+        r"(?:please\s+)?"
+        r"(?:pause|resume|unpause|continue|stop)"
+        r"(?:\s+(?:the\s+)?(?:music|playback|audio|song|track))?"
+    )
+    _REPEATED_CONTROL_2_OR_3_RE = re.compile(
+        rf"^(?P<p1>{_CONTROL_PHRASE_RE_STR})[\s.,!?;]+(?P<p2>{_CONTROL_PHRASE_RE_STR})(?:[\s.,!?;]+(?P<p3>{_CONTROL_PHRASE_RE_STR}))?[\s.,!?;]*$",
+        re.IGNORECASE,
+    )
+    _REPEATED_CONTROL_4_OR_MORE_RE = re.compile(
+        rf"^(?:{_CONTROL_PHRASE_RE_STR}[\s.,!?;]+){{3,}}{_CONTROL_PHRASE_RE_STR}[\s.,!?;]*$",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _normalize_repeated_control(cls, text: str) -> Optional[str]:
+        """Normalize 2-3 repetitions of the same supported control phrase into a single phrase.
+
+        Disallows 4+ repetitions, mixed commands (e.g. 'stop pause'), and arbitrary trailing text.
+        """
+        clean = text.strip()
+        if cls._REPEATED_CONTROL_4_OR_MORE_RE.match(clean):
+            return None
+        m = cls._REPEATED_CONTROL_2_OR_3_RE.match(clean)
+        if not m:
+            return None
+        p1 = re.sub(r"\s+", " ", m.group("p1").strip().lower())
+        p2 = re.sub(r"\s+", " ", m.group("p2").strip().lower())
+        p3 = re.sub(r"\s+", " ", m.group("p3").strip().lower()) if m.group("p3") else None
+        if p1 == p2 and (p3 is None or p3 == p1):
+            return m.group("p1").strip()
+        return None
+
     def classify_deterministic(self, text: str, img_path: Optional[str] = None) -> Optional[IntentResult]:
         """Fast, rule-based classification using regex."""
         clean_text = text.strip()
@@ -570,19 +603,25 @@ class IntentRouter:
             if re.search(pattern, lower_text):
                 return self._create_result(Intent.LIVE_INFORMATION, 0.90, clean_text)
 
+        # Media control repetition normalization (runs before media-pattern matching,
+        # without altering precedence of compound, vision, memory, system, search, or live intents)
+        repeated_control = self._normalize_repeated_control(clean_text)
+        eval_media_text = repeated_control if repeated_control else clean_text
+        eval_media_lower = eval_media_text.lower()
+
         # 6. Media patterns
         for pattern in self.MEDIA_PATTERNS:
-            match = re.search(pattern, lower_text)
+            match = re.search(pattern, eval_media_lower)
             if match:
                 media_query = re.sub(
                     r"^(?:please\s+)?(?:(?:can|could)\s+you\s+(?:please\s+)?|i\s+want\s+(?:you\s+)?to\s+)?(play|stream|listen to)\s+",
                     "",
-                    clean_text,
+                    eval_media_text,
                     flags=re.IGNORECASE,
                 ).strip()
                 media_query = media_query.rstrip(".?!").strip()
                 if not media_query:
-                    media_query = clean_text
+                    media_query = eval_media_text
                 return self._create_result(Intent.MEDIA_REQUEST, 0.90, media_query)
 
         # 7. Complex multi-step task patterns

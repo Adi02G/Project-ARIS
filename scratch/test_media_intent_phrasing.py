@@ -48,6 +48,36 @@ from core.intent_router import Intent, IntentRouter
 from core.orchestrator import Orchestrator, _resolve_stop_control_pattern
 from core.state_manager import SoundManager, StateManager
 from core.llm_manager import LLMManager
+from agents.media_agent import MediaAgent
+from tools.media_player import MockMediaPlayer, MediaState
+from tools.media_search import MockMediaSearch
+
+
+class TrackingMediaAgent(MediaAgent):
+    """MediaAgent test double that records control method call counts."""
+
+    def __init__(self, search_impl=None, player_impl=None):
+        self.mock_player = player_impl or MockMediaPlayer()
+        self.mock_search = search_impl or MockMediaSearch()
+        super().__init__(
+            media_search=self.mock_search,
+            media_player=self.mock_player,
+        )
+        self.stop_calls = 0
+        self.pause_calls = 0
+        self.resume_calls = 0
+
+    def stop(self) -> bool:
+        self.stop_calls += 1
+        return super().stop()
+
+    def pause(self) -> bool:
+        self.pause_calls += 1
+        return super().pause()
+
+    def resume(self) -> bool:
+        self.resume_calls += 1
+        return super().resume()
 
 
 class SilentSoundManager(SoundManager):
@@ -61,6 +91,21 @@ class SilentSoundManager(SoundManager):
 
     def stop_thinking_sound_loop(self):
         pass
+
+
+class FakeLLMManager:
+    """Narrowly scoped test-safe LLM stub to prevent model/server access during handler dispatch."""
+
+    def __init__(self, canned: str = "Mock LLM conversational response."):
+        self.canned = canned
+        self.text_model = "fake-text-model"
+        self.vision_model = "fake-vision-model"
+
+    def chat(self, prompt, model=None, stream=False):
+        return self.canned
+
+    def chat_stream(self, messages, model=None):
+        yield {"message": {"content": self.canned}}
 
 
 class TestMediaIntentPhrasing(unittest.TestCase):
@@ -134,6 +179,36 @@ class TestMediaIntentPhrasing(unittest.TestCase):
         res = self.router.classify("can you  play Starboy")
         self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
         self.assertEqual(res.entity, "Starboy")
+
+    def test_positive_repeated_stop_stop(self):
+        """Repeated control phrase 'stop stop' classifies as MEDIA_REQUEST with entity 'stop'."""
+        res = self.router.classify("stop stop")
+        self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertEqual(res.entity, "stop")
+
+    def test_positive_repeated_stop_stop_with_punctuation(self):
+        """Repeated control phrase 'stop. stop.' classifies as MEDIA_REQUEST with entity 'stop'."""
+        res = self.router.classify("stop. stop.")
+        self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertEqual(res.entity, "stop")
+
+    def test_positive_repeated_pause_the_music(self):
+        """Repeated 'pause the music pause the music' classifies as MEDIA_REQUEST with entity 'pause the music'."""
+        res = self.router.classify("pause the music pause the music")
+        self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertEqual(res.entity, "pause the music")
+
+    def test_positive_repeated_three_times_stop(self):
+        """3 repetitions 'stop stop stop' classifies as MEDIA_REQUEST with entity 'stop'."""
+        res = self.router.classify("stop stop stop")
+        self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertEqual(res.entity, "stop")
+
+    def test_positive_repeated_three_times_stop_with_punctuation(self):
+        """3 repetitions 'stop. stop. stop.' classifies as MEDIA_REQUEST with entity 'stop'."""
+        res = self.router.classify("stop. stop. stop.")
+        self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertEqual(res.entity, "stop")
 
     # =========================================================================
     # B. NON-MEDIA REQUESTS, FALSE POSITIVES & SPORT BLOCKLIST
@@ -218,6 +293,41 @@ class TestMediaIntentPhrasing(unittest.TestCase):
         self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
         self.assertEqual(res.entity, "cricket matches highlights")
 
+    def test_negative_repeated_four_times_disallowed(self):
+        """4 repetitions exceed supported 2-3 limit and must not be normalized to media request."""
+        res = self.router.classify("stop stop stop stop")
+        self.assertNotEqual(res.intent, Intent.MEDIA_REQUEST)
+
+    def test_negative_mixed_commands_not_normalized(self):
+        """Mixed control commands like 'stop pause' or 'pause stop' must not be normalized."""
+        res1 = self.router.classify("stop pause")
+        self.assertNotEqual(res1.intent, Intent.MEDIA_REQUEST)
+        res2 = self.router.classify("pause stop")
+        self.assertNotEqual(res2.intent, Intent.MEDIA_REQUEST)
+
+    def test_negative_trailing_text_not_normalized(self):
+        """Commands with arbitrary trailing text like 'stop playing games' must not be normalized."""
+        res = self.router.classify("stop playing games")
+        self.assertNotEqual(res.intent, Intent.MEDIA_REQUEST)
+
+    def test_negative_repeated_pause_the_meeting(self):
+        """Repeated non-media phrase 'pause the meeting pause the meeting' must not route to MEDIA_REQUEST."""
+        res = self.router.classify("pause the meeting pause the meeting")
+        self.assertNotEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertNotIn(res.entity, {"pause", "pause the meeting", "stop"})
+
+    def test_negative_repeated_stop_talking_about_music(self):
+        """Repeated non-media phrase 'stop talking about music stop talking about music' must not route to MEDIA_REQUEST."""
+        res = self.router.classify("stop talking about music stop talking about music")
+        self.assertNotEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertNotIn(res.entity, {"stop", "stop talking about music", "pause"})
+
+    def test_negative_mixed_pause_the_music_stop_the_music(self):
+        """Mixed commands 'pause the music stop the music' must not be normalized or route to MEDIA_REQUEST."""
+        res = self.router.classify("pause the music stop the music")
+        self.assertNotEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertNotIn(res.entity, {"pause the music", "stop the music", "pause", "stop"})
+
 
     # =========================================================================
     # C. PRECEDENCE & UNCHANGED BEHAVIOR
@@ -275,6 +385,45 @@ class TestMediaIntentPhrasing(unittest.TestCase):
         self.assertTrue(len(spoken_messages) >= 1)
         self.assertEqual(spoken_messages[-1], "Media playback isn't available.")
 
+    def test_disabled_media_repeated_stop_known_limitation(self):
+        """Disabled-media behavior for repeated 'stop stop': known limitation fail-closed result.
+
+        Expected behavior:
+        1. 'stop stop' is normalized by the router to MEDIA_REQUEST with entity 'stop'.
+        2. The disabled-media handler receives the original text 'stop stop' and normalized entity 'stop'.
+        3. The handler's existing validation uses the original text, so suffix is 'stop', which is not in
+           the disabled-media suffix allowlist.
+        4. The response is 'Media playback isn't available.' rather than 'Nothing is playing right now.'
+        5. No media-player method is invoked.
+
+        This is an accepted known limitation, not a regression.
+        """
+        res = self.router.classify("stop stop")
+        self.assertEqual(res.intent, Intent.MEDIA_REQUEST)
+        self.assertEqual(res.entity, "stop")
+
+        spoken_messages = []
+
+        def fake_tts(text: str):
+            spoken_messages.append(text)
+
+        sound_mgr = SilentSoundManager()
+        state_mgr = StateManager(sound_mgr)
+        llm_mgr = LLMManager()
+
+        orch_disabled = Orchestrator(
+            state_manager=state_mgr,
+            llm_manager=llm_mgr,
+            system_prompt="ARIS Prompt",
+            intent_router=self.router,
+            media_agent=None,  # Disabled media fixture
+            tts_enqueue_callback=fake_tts,
+        )
+
+        orch_disabled.handle_request("stop stop")
+        self.assertTrue(len(spoken_messages) >= 1)
+        self.assertEqual(spoken_messages[-1], "Media playback isn't available.")
+
     # =========================================================================
     # E. PATTERN INVARIANT CHECK
     # =========================================================================
@@ -286,6 +435,123 @@ class TestMediaIntentPhrasing(unittest.TestCase):
         self.assertTrue(bool(pat.fullmatch("stop")))
         self.assertTrue(bool(pat.fullmatch("pause music")))
         self.assertTrue(bool(pat.fullmatch("resume music")))
+
+    # =========================================================================
+    # F. REAL HANDLER PATH EXACTLY-ONCE EXECUTION
+    # =========================================================================
+
+    def test_real_handler_repeated_stop_executes_stop_exactly_once(self):
+        """Verifies 'stop stop' through the real Orchestrator handler path invokes stop() exactly once."""
+        spoken_messages = []
+
+        def fake_tts(text: str):
+            spoken_messages.append(text)
+
+        sound_mgr = SilentSoundManager()
+        state_mgr = StateManager(sound_mgr)
+        llm_mgr = LLMManager()
+        tracking_media = TrackingMediaAgent()
+
+        orch = Orchestrator(
+            state_manager=state_mgr,
+            llm_manager=llm_mgr,
+            system_prompt="ARIS Prompt",
+            intent_router=self.router,
+            media_agent=tracking_media,
+            tts_enqueue_callback=fake_tts,
+        )
+
+        orch.handle_request("stop stop")
+        self.assertEqual(tracking_media.stop_calls, 1)
+        self.assertTrue(len(spoken_messages) >= 1)
+        self.assertEqual(spoken_messages[-1], "Music stopped.")
+
+    def test_real_handler_repeated_stop_with_punctuation_executes_stop_exactly_once(self):
+        """Verifies 'stop. stop.' through real Orchestrator handler invokes stop() exactly once."""
+        spoken_messages = []
+
+        def fake_tts(text: str):
+            spoken_messages.append(text)
+
+        sound_mgr = SilentSoundManager()
+        state_mgr = StateManager(sound_mgr)
+        llm_mgr = LLMManager()
+        tracking_media = TrackingMediaAgent()
+
+        orch = Orchestrator(
+            state_manager=state_mgr,
+            llm_manager=llm_mgr,
+            system_prompt="ARIS Prompt",
+            intent_router=self.router,
+            media_agent=tracking_media,
+            tts_enqueue_callback=fake_tts,
+        )
+
+        orch.handle_request("stop. stop.")
+        self.assertEqual(tracking_media.stop_calls, 1)
+        self.assertTrue(len(spoken_messages) >= 1)
+        self.assertEqual(spoken_messages[-1], "Music stopped.")
+
+    def test_real_handler_repeated_pause_executes_pause_exactly_once(self):
+        """Verifies 'pause the music pause the music' invokes pause() exactly once."""
+        spoken_messages = []
+
+        def fake_tts(text: str):
+            spoken_messages.append(text)
+
+        sound_mgr = SilentSoundManager()
+        state_mgr = StateManager(sound_mgr)
+        llm_mgr = LLMManager()
+        tracking_media = TrackingMediaAgent()
+        tracking_media.mock_player._state = MediaState.PLAYING
+
+        orch = Orchestrator(
+            state_manager=state_mgr,
+            llm_manager=llm_mgr,
+            system_prompt="ARIS Prompt",
+            intent_router=self.router,
+            media_agent=tracking_media,
+            tts_enqueue_callback=fake_tts,
+        )
+
+        orch.handle_request("pause the music pause the music")
+        self.assertEqual(tracking_media.pause_calls, 1)
+        self.assertTrue(len(spoken_messages) >= 1)
+        self.assertEqual(spoken_messages[-1], "Music paused.")
+
+    def test_real_handler_mixed_stop_pause_executes_neither_control(self):
+        """Verifies 'stop the music pause' routes outside media and executes neither stop() nor pause()."""
+        # 1. Record and verify router classification
+        classification = self.router.classify("stop the music pause")
+        self.assertNotEqual(classification.intent, Intent.MEDIA_REQUEST)
+        self.assertEqual(classification.intent, Intent.GENERAL_LOCAL_QUERY)
+        self.assertEqual(classification.entity, "stop the music pause")
+
+        # 2. Exercise real Orchestrator.handle_request dispatch path with TrackingMediaAgent
+        spoken_messages = []
+        sound_mgr = SilentSoundManager()
+        state_mgr = StateManager(sound_mgr)
+        fake_llm = FakeLLMManager(canned="Mock response for general query.")
+        tracking_media = TrackingMediaAgent()
+
+        orch = Orchestrator(
+            state_manager=state_mgr,
+            llm_manager=fake_llm,
+            system_prompt="ARIS Prompt",
+            intent_router=self.router,
+            media_agent=tracking_media,
+            tts_enqueue_callback=lambda msg: spoken_messages.append(msg),
+        )
+
+        orch.handle_request("stop the music pause")
+
+        # 3. Assert control call counts are strictly zero
+        self.assertEqual(tracking_media.stop_calls, 0)
+        self.assertEqual(tracking_media.pause_calls, 0)
+
+        # 4. Verify conversational fallback reached without media execution
+        self.assertTrue(len(spoken_messages) >= 1)
+        self.assertEqual(spoken_messages[-1], "Mock response for general query.")
 
 
 if __name__ == "__main__":
