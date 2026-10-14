@@ -32,6 +32,11 @@ from task.compound_decomposer import (
     SEQUENCING_CUES,
     SUPPORTED_COMPOUND_PATTERNS,
 )
+from task.real_handlers import (
+    RealHandlerAdapter,
+    create_real_handlers,
+    extract_subject_from_vision_description,
+)
 
 __all__ = [
     "MAX_STEPS",
@@ -56,4 +61,7 @@ __all__ = [
     "set_planner_enabled",
     "SEQUENCING_CUES",
     "SUPPORTED_COMPOUND_PATTERNS",
+    "RealHandlerAdapter",
+    "create_real_handlers",
+    "extract_subject_from_vision_description",
 ]

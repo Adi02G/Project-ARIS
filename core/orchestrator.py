@@ -121,6 +121,9 @@ class Orchestrator:
         tts_enqueue_callback=None,
         stream_text_callback=None,
         camera_callback=None,
+        planner: Optional[Any] = None,
+        plan_executor: Optional[Any] = None,
+        planner_enabled: bool = False,
     ):
         self.state_manager = state_manager
         self.llm_manager = llm_manager
@@ -132,6 +135,32 @@ class Orchestrator:
         self.tts_enqueue_callback = tts_enqueue_callback
         self.stream_text_callback = stream_text_callback
         self.camera_callback = camera_callback
+
+        # Task Planning & Multi-Agent Dispatch (Phase 10.6 Integration)
+        self.planner_enabled = bool(planner_enabled)
+        self.planner = planner
+        self.plan_executor = plan_executor
+        if self.planner_enabled:
+            if self.planner is None:
+                try:
+                    from task.compound_decomposer import CompoundDecomposer
+                    self.planner = CompoundDecomposer(router=self.intent_router)
+                except Exception as e:
+                    print(f"[ORCHESTRATOR] Task planner initialization failed: {e}", flush=True)
+                    self.planner = None
+            if self.plan_executor is None:
+                try:
+                    from task.plan_executor import PlanExecutor
+                    from task.real_handlers import create_real_handlers
+                    handlers = create_real_handlers(
+                        internet_agent=self.internet_agent,
+                        media_agent=self.media_agent,
+                        vision_agent=self.vision_agent,
+                    )
+                    self.plan_executor = PlanExecutor(handlers=handlers)
+                except Exception as e:
+                    print(f"[ORCHESTRATOR] Plan executor initialization failed: {e}", flush=True)
+                    self.plan_executor = None
 
         # Memory Manager Initialization (Dependency Injection or Default SQLite)
         if memory_manager is None:
@@ -457,20 +486,212 @@ class Orchestrator:
         if record_turn_func:
             record_turn_func(text, response_text)
 
+    def _validate_plan_execution(self, plan: Any) -> tuple[bool, Optional[str]]:
+        """Validate TaskPlan structural invariants and agent availability before execution.
+
+        Returns (True, None) if the plan is valid and all required agents/handlers are available.
+        Returns (False, reason) if the plan or required capabilities are unavailable.
+        """
+        if not plan:
+            return False, "Plan is empty"
+
+        if not self.plan_executor:
+            return False, "PlanExecutor is not configured"
+
+        # Validate DAG structure and constraints
+        try:
+            plan.validate()
+        except Exception as val_err:
+            return False, f"Validation failed: {val_err}"
+
+        # Verify capability handlers and required agent instances are available
+        registered = getattr(self.plan_executor, "registered_step_types", [])
+        for step in plan.steps:
+            if step.step_type not in registered:
+                return False, f"Step type '{step.step_type}' is not supported"
+
+            if step.step_type == "play_media" and self.media_agent is None:
+                return False, "Media playback capability is not available"
+
+            if step.step_type == "vision" and self.vision_agent is None:
+                return False, "Vision capability is not available"
+
+            if step.step_type == "web_search" and self.internet_agent is None:
+                return False, "Internet search capability is not available"
+
+        return True, None
+
+    def _execute_task_plan(
+        self,
+        plan: Any,
+        text: str,
+        img_path: Optional[str],
+        record_turn_func: Optional[Callable[[str, str], None]],
+    ) -> bool:
+        """Execute validated TaskPlan via PlanExecutor and handle speech synthesis and turn recording.
+
+        Enforces:
+        1. Pre-execution gate: missing capabilities cause zero handler calls and communicate clear error.
+        2. Fail-fast boundary: once Step 1 executes, execution is committed. Step 2 failure stops
+           the plan and speaks an error message. It NEVER falls back to IntentRouter.
+        3. User-facing speech: uses actual task results for concise feedback.
+        4. Exactly-once turn recording: records the final user-facing conversation turn.
+
+        Returns:
+            bool: True if a task plan was handled (successfully, failed-fast, or rejected at gate);
+                  False only if no plan execution could be attempted.
+        """
+        valid, rejection_reason = self._validate_plan_execution(plan)
+        if not valid:
+            print(f"[ORCHESTRATOR] Plan pre-execution validation rejected: {rejection_reason}", flush=True)
+            error_response = "Sorry, I cannot complete that task because a required capability is unavailable."
+            self._speak_and_record(error_response, img_path)
+            if record_turn_func:
+                record_turn_func(text, error_response)
+            return True
+
+        self.state_manager.set_state(BotStates.THINKING, "Executing task...", cam_path=img_path)
+        self.state_manager.sound_manager.start_thinking_sound_loop()
+
+        try:
+            exec_result = self.plan_executor.execute(plan)
+        except Exception as e:
+            print(f"[ORCHESTRATOR] Unexpected execution engine crash: {e}", flush=True)
+            from task.task_models import TaskState
+            from task.plan_executor import ExecutionResult
+            exec_result = ExecutionResult(
+                success=False,
+                task_id=getattr(plan, "task_id", "unknown"),
+                state=TaskState.FAILED,
+                error=str(e),
+            )
+        finally:
+            self.state_manager.sound_manager.stop_thinking_sound_loop()
+
+        # Handle Plan Failure (Fail-Fast boundary: never falls back to router)
+        if not exec_result.success:
+            print(f"[ORCHESTRATOR] TaskPlan execution failed: {exec_result.error}", flush=True)
+            error_response = "Sorry, I encountered an issue completing that multi-step task."
+            self._speak_and_record(error_response, img_path)
+            if record_turn_func:
+                record_turn_func(text, error_response)
+            return True
+
+        # Handle Plan Success: Synthesize concise user-facing response from final step result
+        final_response_text = ""
+        last_step = None
+        if hasattr(self.plan_executor, "_topological_sort") and getattr(plan, "steps", None):
+            try:
+                topo_sorted = self.plan_executor._topological_sort(plan.steps)
+                if topo_sorted:
+                    last_step = topo_sorted[-1]
+            except Exception:
+                pass
+
+        if not last_step and getattr(plan, "steps", None) and exec_result.context:
+            last_step_id = list(exec_result.context.keys())[-1]
+            last_step = next((s for s in plan.steps if s.step_id == last_step_id), None)
+
+        last_result = exec_result.result
+
+        if last_step and last_step.step_type == "play_media":
+            if isinstance(last_result, dict) and last_result.get("message"):
+                final_response_text = str(last_result["message"])
+            else:
+                final_response_text = "Playback started."
+
+        elif last_step and last_step.step_type == "web_search":
+            search_summary = ""
+            if isinstance(last_result, dict):
+                status = last_result.get("status")
+                if status == "offline":
+                    final_response_text = "I cannot search the web because I am offline."
+                elif status == "empty":
+                    final_response_text = "I searched, but I could not find any information about that."
+                elif status == "error":
+                    final_response_text = "I cannot reach the internet right now."
+                else:
+                    search_summary = last_result.get("summary") or last_result.get("snippet") or ""
+
+            if not final_response_text:
+                if search_summary:
+                    summary_prompt = [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are ARIS, a helpful voice assistant speaking directly to the user. "
+                                "Answer the user's question using ONLY facts explicitly supported by the supplied search evidence. "
+                                "Never invent names, titles, dates, numbers, or other factual details. "
+                                "Speak in a concise, natural conversational sentence. "
+                                "Do NOT output markdown bullet points, asterisks, URLs, or JSON."
+                            ),
+                        },
+                        {"role": "user", "content": f"SEARCH EVIDENCE:\n{search_summary}\n\nUser Question: {text}"},
+                    ]
+                    try:
+                        target_model = self.llm_manager.text_model
+                        final_response_text = self.llm_manager.chat(
+                            summary_prompt, model=target_model, options={"temperature": 0.1}
+                        )
+                    except Exception as e:
+                        print(f"[ORCHESTRATOR] LLM synthesis error on search result: {e}", flush=True)
+                        final_response_text = f"Here is what I found: {search_summary[:200]}"
+                else:
+                    final_response_text = "I completed the search."
+
+        elif last_step and last_step.step_type == "vision":
+            if isinstance(last_result, str):
+                final_response_text = last_result
+            else:
+                final_response_text = "I analyzed the image."
+
+        else:
+            final_response_text = "Task completed successfully."
+
+        clean_spoken = _clean_for_speech(final_response_text)
+        self._speak_and_record(clean_spoken, img_path)
+        if record_turn_func:
+            record_turn_func(text, clean_spoken)
+        return True
+
     def handle_request(self, text: str, img_path: str = None, is_interrupted_func=None):
         """Coordinate LLM reasoning, state updates, tool dispatch, and speech synthesis."""
         turn_recorded = False
+        intent_result = None
 
         def _record_completed_turn(user_msg: str, assistant_msg: str):
             nonlocal turn_recorded
             if not turn_recorded:
                 success = self.record_turn(user_msg, assistant_msg)
                 turn_recorded = True
-                if success and hasattr(self, "fact_extractor") and self.fact_extractor and intent_result.intent != Intent.MEMORY_REQUEST:
+                curr_intent = getattr(intent_result, "intent", None) if intent_result is not None else None
+                if success and hasattr(self, "fact_extractor") and self.fact_extractor and curr_intent != Intent.MEMORY_REQUEST:
                     try:
                         self.fact_extractor.process_turn_async(user_msg, assistant_msg)
                     except Exception as e:
                         print(f"[ORCHESTRATOR] Fact extraction dispatch error: {e}", flush=True)
+
+        # 0. Task Planning & Multi-Agent Dispatch (Phase 10.6 — when enabled and compound plan formulated)
+        if self.planner_enabled and self.planner:
+            try:
+                candidate_plan = None
+                if hasattr(self.planner, "decompose"):
+                    candidate_plan = self.planner.decompose(text)
+                elif hasattr(self.planner, "plan"):
+                    candidate_plan = self.planner.plan(text)
+
+                if candidate_plan is not None:
+                    handled = self._execute_task_plan(
+                        plan=candidate_plan,
+                        text=text,
+                        img_path=img_path,
+                        record_turn_func=_record_completed_turn,
+                    )
+                    if handled:
+                        return
+            except Exception as plan_err:
+                print(f"[ORCHESTRATOR] Task planner invocation failed: {plan_err}", flush=True)
+                # Fall through cleanly to standard intent routing
 
         # 1. Classify User Intent
         intent_result = self.intent_router.classify(text, img_path=img_path)
