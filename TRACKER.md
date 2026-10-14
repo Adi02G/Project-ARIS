@@ -160,6 +160,8 @@
 | 2026-09-04 | rpicam-still on PC | Camera error on non-Pi | Resolved | Added OpenCV fallback for PC while keeping Pi cam |
 | 2026-09-04 | piper binary missing on PC | TTS blocked | Resolved | Downloaded model & linked piper.exe into `./piper/` |
 | 2026-09-04 | select.select on sys.stdin | WinError 10093 on Windows | Resolved | Guarded with `sys.platform != "win32"` & `msvcrt` |
+| 2026-10-14 | Topicless live search queries | Risk of unbounded web searches | Resolved | Enforced bounded noun list with negative lookaheads; topicless queries fall back to local LLM |
+| 2026-10-14 | STT acoustic misrecognition | Occasional transcription errors on quiet speech | Known Limitation | Occasional transcription errors remain a known limitation of the current Faster-Whisper `tiny.en` setup |
 
 ---
 
@@ -614,3 +616,22 @@
   - No Orchestrator integration was implemented; `core/orchestrator.py` remains 100% frozen and untouched at the Phase 8 Media Switch commit.
   - The next phase has not yet been selected.
 
+### [2026-10-14] - Live Information Accuracy, Routing & Topic Hardening Checkpoint
+- Problem Resolved:
+  - Addressed intent classification drop-through where current-information queries (e.g. "What are the latest development in the Java?") defaulted to `GENERAL_LOCAL_QUERY` without calling `search_web`.
+  - Addressed topicless false positives where generic update phrases ("What are the latest research papers?", "new version updates", "latest news updates") risked triggering unbounded live searches.
+- Implementation:
+  - Bounded `LIVE_PATTERNS` entry in `core/intent_router.py` requiring recency words, bounded information nouns, topic prepositions, and pre-nominal negative lookaheads preventing information nouns from satisfying the topic position.
+  - Narrow lookahead refinement on pre-existing `latest news(?!\s+updates?\b)` preserving legitimate queries ("latest news in India", "latest news about Java") while blocking generic "updates".
+  - Production code changes strictly isolated to `IntentRouter.LIVE_PATTERNS`.
+- Automated Verification:
+  - Six existing regression suites passed: 162 / 162 tests PASS (media phrasing, compound decomposer, memory commands, task planning, execution engine, live information grounding).
+  - Focused routing suite (`scratch/test_live_routing.py`): 23 / 23 unit tests PASS (classification matrix, Orchestrator handler dispatch spies, verbatim queries).
+  - Historical compatibility corpus: 71 / 71 Phase 4–9 utterances verified with zero unintended classification changes.
+  - Static & Git diff checks: `git diff --check` and `git diff --cached --exit-code` clean (exit code 0).
+- Real Voice Testing:
+  - Verified live interactive loop with `python agent.py`: openwakeword detection (scores 0.56–0.59), adaptive recording, Faster-Whisper transcription ("What is the latest Java update?"), live search routing, grounded Piper speech synthesis, media playback controls, and safe state machine return to `IDLE`.
+- Known Limitations & Operational Notes:
+  - Topicless queries ("What are the latest research papers?") intentionally fall through to local LLM inference to prevent unbounded web searches.
+  - Occasional speech-recognition errors on low-amplitude speech remain subject to Faster-Whisper `tiny.en` acoustic limits.
+  - Dependence on upstream search-provider quality and availability: search dispatch success does not guarantee that returned web snippets are complete, current, or factually correct.

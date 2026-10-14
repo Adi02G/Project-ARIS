@@ -133,12 +133,13 @@ class IntentRouter:
 
     LIVE_PATTERNS = [
         r"\b(weather|temperature|weather forecast|weather today|weather of today)\b",
-        r"\b(latest news|today's news|breaking news|news headlines?|who won the game|latest score)\b",
+        r"\b(latest news(?!\s+updates?\b)|today's news|breaking news|news headlines?|who won the game|latest score)\b",
         r"\b(chief minister|prime minister|president of|governor of|who is (the )?(current )?(chief minister|prime minister|president|governor))\b",
         r"\b(bit\s*coin|crypto|cryptocurrency|dollar price|dollar rate|rupee rate|exchange rate|stock price|gold price|share price)\b",
         r"\b((current |market |today'?s )?price of (bit\s*coin|crypto|dollar|gold|stocks?|shares?))\b",
         r"\b(what is the (dollar|bit\s*coin|crypto|stock) (equal to|worth|price|rate))\b",
         r"\b(what is the (current |present )?(bit\s*coin|dollar|crypto|gold) price)\b",
+        r"\b(?:latest|recent|new|current)\s+(?:(?:developments?|news|versions?|releases?|updates?|research(?:\s+papers?)?|papers?|trends?)\s+(?:in|on|about|for|regarding|of)\s+(?!my\b)(?:the\s+)?([a-zA-Z0-9+#_.-]+(?:\s+[a-zA-Z0-9+#_.-]+)*)|(?:(?!my\b|(?:developments?|news|versions?|releases?|updates?|research|papers?|trends?)\b)([a-zA-Z0-9+#_.-]+)\s+(?:developments?|news|versions?|releases?|updates?|research(?:\s+papers?)?|papers?|trends?)))\b",
     ]
 
     COMPLEX_PATTERNS = [
