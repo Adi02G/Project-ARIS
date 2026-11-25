@@ -1,0 +1,5 @@
+# Local secrets must never be committed
+secrets.h
+*.local.h
+build/
+
