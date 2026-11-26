@@ -46,6 +46,10 @@
   #error "Missing secrets.h! Copy secrets.example.h to secrets.h and set your Wi-Fi credentials."
 #endif
 
+#ifndef ARIS_API_KEY
+  #error "Missing ARIS_API_KEY in secrets.h! Define ARIS_API_KEY for ARIS Vision API authentication."
+#endif
+
 static const unsigned long SERIAL_BAUD = 115200;
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 20000;
 static const unsigned long WIFI_POLL_INTERVAL_MS = 500;
@@ -53,10 +57,15 @@ static const unsigned long WIFI_RECONNECT_INTERVAL_MS = 10000;
 static const unsigned long STATUS_LOG_INTERVAL_MS = 30000;
 static const unsigned long HEALTH_CHECK_INTERVAL_MS = 30000;
 static const uint16_t HTTP_TIMEOUT_MS = 5000;
+static const uint16_t VISION_HTTP_TIMEOUT_MS = 60000;
+static const size_t MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
 static const int CAMERA_XCLK_FREQ_HZ = 20000000;
 static const int CAMERA_JPEG_QUALITY = 12;
 
 static const char* ARIS_HEALTH_URL = "http://192.168.1.48:8000/health";
+static const char* ARIS_VISION_URL = "http://192.168.1.48:8000/v1/vision";
+static const char* ARIS_VISION_PROMPT = "Describe what you see in detail.";
+static const char* MULTIPART_BOUNDARY = "----ARISBoundary7MA4YWxkTrZu0gW";
 
 unsigned long lastReconnectAttemptMs = 0;
 unsigned long lastStatusLogMs = 0;
@@ -239,6 +248,109 @@ const char* pixelFormatToString(pixformat_t fmt) {
   }
 }
 
+const char* visionHttpErrorLabel(int httpCode) {
+  switch (httpCode) {
+    case 401: return "Unauthorized (check X-ARIS-API-Key)";
+    case 403: return "Forbidden (client lacks 'vision' scope)";
+    case 413: return "Payload Too Large (exceeds 5 MB limit)";
+    case 415: return "Unsupported Media Type (invalid image format)";
+    case 422: return "Unprocessable Entity (invalid multipart form fields)";
+    case 500: return "Internal Server Error";
+    case 503: return "Service Unavailable (server busy or vision model unavailable)";
+    case 504: return "Gateway Timeout (vision inference timed out)";
+    default:  return "Unexpected HTTP Error";
+  }
+}
+
+void uploadFrameToVision(const uint8_t *jpegBuf, size_t jpegLen) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[VISION ERROR] Wi-Fi is not connected; cannot upload frame.");
+    return;
+  }
+
+  if (jpegBuf == nullptr || jpegLen == 0) {
+    Serial.println("[VISION ERROR] Empty JPEG buffer; skipping upload.");
+    return;
+  }
+
+  if (jpegLen > MAX_VISION_IMAGE_BYTES) {
+    Serial.printf("[VISION ERROR] Frame size (%u bytes) exceeds 5 MB limit (%u bytes).\n",
+                  (unsigned int)jpegLen, (unsigned int)MAX_VISION_IMAGE_BYTES);
+    return;
+  }
+
+  String head;
+  head.reserve(256);
+  head += "--";
+  head += MULTIPART_BOUNDARY;
+  head += "\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n";
+  head += ARIS_VISION_PROMPT;
+  head += "\r\n--";
+  head += MULTIPART_BOUNDARY;
+  head += "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"frame.jpg\"\r\n";
+  head += "Content-Type: image/jpeg\r\n\r\n";
+
+  String tail = "\r\n--";
+  tail += MULTIPART_BOUNDARY;
+  tail += "--\r\n";
+
+  size_t headLen = head.length();
+  size_t tailLen = tail.length();
+  size_t totalLen = headLen + jpegLen + tailLen;
+
+  uint8_t *payload = (uint8_t *)ps_malloc(totalLen);
+  if (payload == nullptr) {
+    Serial.printf("[VISION ERROR] Failed to allocate %u bytes in PSRAM for multipart upload.\n",
+                  (unsigned int)totalLen);
+    return;
+  }
+
+  memcpy(payload, head.c_str(), headLen);
+  memcpy(payload + headLen, jpegBuf, jpegLen);
+  memcpy(payload + headLen + jpegLen, tail.c_str(), tailLen);
+
+  WiFiClient client;
+  HTTPClient http;
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(VISION_HTTP_TIMEOUT_MS);
+
+  Serial.print("[VISION] POST ");
+  Serial.print(ARIS_VISION_URL);
+  Serial.printf(" (%u bytes multipart)...\n", (unsigned int)totalLen);
+
+  if (!http.begin(client, ARIS_VISION_URL)) {
+    Serial.println("[VISION ERROR] Failed to initialize HTTP client for ARIS Vision URL.");
+    free(payload);
+    http.end();
+    return;
+  }
+
+  http.addHeader("X-ARIS-API-Key", ARIS_API_KEY);
+  http.addHeader("Content-Type", String("multipart/form-data; boundary=") + MULTIPART_BOUNDARY);
+
+  int httpCode = http.POST(payload, totalLen);
+  free(payload);
+  payload = nullptr;
+
+  if (httpCode <= 0) {
+    Serial.print("[VISION ERROR] Request failed: ");
+    Serial.println(http.errorToString(httpCode));
+  } else {
+    String responseBody = http.getString();
+    if (httpCode == 200) {
+      Serial.println("[VISION] Status Code: 200");
+      Serial.print("[VISION] Response Body: ");
+      Serial.println(responseBody);
+    } else {
+      Serial.printf("[VISION ERROR] HTTP %d - %s\n", httpCode, visionHttpErrorLabel(httpCode));
+      Serial.print("[VISION ERROR] Response Body: ");
+      Serial.println(responseBody);
+    }
+  }
+
+  http.end();
+}
+
 void captureSingleFrame() {
   if (!cameraReady) {
     Serial.println("[CAM ERROR] Camera is not initialized; cannot capture frame.");
@@ -270,6 +382,7 @@ void captureSingleFrame() {
 
   if (isJpeg) {
     Serial.println("[CAM] JPEG magic bytes verified: FF D8 FF");
+    uploadFrameToVision(fb->buf, fb->len);
   } else if (hasValidBuffer) {
     Serial.printf("[CAM ERROR] Invalid JPEG header: %02X %02X %02X (expected FF D8 FF)\n",
                   fb->buf[0], fb->buf[1], fb->buf[2]);
@@ -302,12 +415,12 @@ void setup() {
   delay(1000);  // Allow native USB CDC serial monitor time to attach
 
   Serial.println();
-  Serial.println("ARIS Stage D2.2 — ESP32-S3 Wi-Fi, HTTP Health Check & OV3660 Single Capture");
+  Serial.println("ARIS Stage D2.3 — ESP32-S3 Wi-Fi, Health Check & OV3660 Vision Upload");
   cameraReady = initCamera();
   if (!cameraReady) {
     Serial.println("[CAM WARN] Continuing without camera; Wi-Fi and HTTP health check remain active.");
   } else {
-    Serial.println("[CAM] Send 'c' in Serial Monitor to capture one JPEG frame.");
+    Serial.println("[CAM] Send 'c' in Serial Monitor to capture and upload one JPEG frame.");
   }
   connectToWifi();
 }
