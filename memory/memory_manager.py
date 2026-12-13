@@ -14,7 +14,11 @@ from typing import Any, Dict, List, Optional
 from memory.memory_interface import (
     BaseMemoryStore,
     ConversationTurn,
+    DEFAULT_CLIENT_ID,
+    DEFAULT_SESSION_ID,
     MemoryEntry,
+    SensorEvent,
+    SessionRecord,
 )
 from memory.privacy_guard import MemoryPrivacyGuard, PrivacyViolationError
 
@@ -87,6 +91,8 @@ class MemoryManager:
         assistant_message: str,
         metadata: Optional[Dict[str, Any]] = None,
         timestamp: Optional[float] = None,
+        session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> int:
         """Construct and record a validated complete user <-> assistant conversation turn.
 
@@ -95,18 +101,47 @@ class MemoryManager:
             assistant_message: System/assistant response.
             metadata: Optional dictionary with intent tags, origin, latency, etc.
             timestamp: Optional epoch float. Defaults to current time if None.
+            session_id: Optional session identifier. Defaults to DEFAULT_SESSION_ID.
+            client_id: Optional client identifier. Defaults to DEFAULT_CLIENT_ID.
 
         Returns:
             int: The unique turn ID assigned by the storage backend.
 
         Raises:
             ValueError: If user_message or assistant_message is empty or invalid.
+            PrivacyViolationError: If user_message or assistant_message contains sensitive credentials or secrets.
         """
         with self._lock:
+            is_user_safe, user_reason = self._privacy_guard.validate_text(user_message)
+            if not is_user_safe:
+                logger.warning(
+                    "Rejected sensitive conversation turn (user_message): reason=%s",
+                    user_reason,
+                )
+                raise PrivacyViolationError(
+                    category="conversation",
+                    key="user_message",
+                    reason=user_reason,
+                )
+
+            is_asst_safe, asst_reason = self._privacy_guard.validate_text(assistant_message)
+            if not is_asst_safe:
+                logger.warning(
+                    "Rejected sensitive conversation turn (assistant_message): reason=%s",
+                    asst_reason,
+                )
+                raise PrivacyViolationError(
+                    category="conversation",
+                    key="assistant_message",
+                    reason=asst_reason,
+                )
+
             kwargs: Dict[str, Any] = {
                 "user_message": user_message,
                 "assistant_message": assistant_message,
                 "metadata": metadata or {},
+                "session_id": session_id or DEFAULT_SESSION_ID,
+                "client_id": client_id or DEFAULT_CLIENT_ID,
             }
             if timestamp is not None:
                 kwargs["timestamp"] = timestamp
@@ -117,27 +152,77 @@ class MemoryManager:
     def get_recent_conversation(
         self,
         limit: Optional[int] = None,
+        session_id: Optional[str] = None,
     ) -> List[ConversationTurn]:
-        """Retrieve recent conversation turns in chronological order (oldest to newest).
-
-        Args:
-            limit: Maximum turns to return. If None, uses default_context_turns.
-
-        Returns:
-            List[ConversationTurn]: Chronologically ordered conversation turns.
-        """
+        """Retrieve recent conversation turns for a session in chronological order."""
         with self._lock:
             effective_limit = self._default_context_turns if limit is None else limit
-            return self._store.get_recent_conversation(limit=effective_limit)
+            return self._store.get_recent_conversation(limit=effective_limit, session_id=session_id)
 
-    def clear_conversation(self) -> int:
-        """Clear conversation history. Leaves long-term memories intact.
-
-        Returns:
-            int: Number of conversation turns cleared.
-        """
+    def clear_conversation(self, session_id: Optional[str] = None) -> int:
+        """Clear conversation history for a session. Leaves other sessions and memories intact."""
         with self._lock:
-            return self._store.clear_conversation()
+            return self._store.clear_conversation(session_id=session_id)
+
+    def register_session(
+        self,
+        session_id: str,
+        client_id: str,
+        client_type: str = "api_client",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> SessionRecord:
+        """Register or update a client session in the underlying store."""
+        with self._lock:
+            return self._store.register_session(
+                session_id=session_id,
+                client_id=client_id,
+                client_type=client_type,
+                metadata=metadata,
+            )
+
+    def get_session(self, session_id: str) -> Optional[SessionRecord]:
+        """Retrieve session metadata from the underlying store."""
+        with self._lock:
+            return self._store.get_session(session_id=session_id)
+
+    def record_sensor_event(
+        self,
+        client_id: str,
+        sensor_type: str,
+        payload: Optional[Dict[str, Any]] = None,
+        timestamp: Optional[float] = None,
+        acknowledged: bool = False,
+    ) -> int:
+        """Persist a hardware sensor event isolated from conversational history."""
+        with self._lock:
+            kwargs: Dict[str, Any] = {
+                "client_id": client_id,
+                "sensor_type": sensor_type,
+                "payload": payload or {},
+                "acknowledged": acknowledged,
+            }
+            if timestamp is not None:
+                kwargs["timestamp"] = timestamp
+            return self._store.save_sensor_event(SensorEvent(**kwargs))
+
+    def get_sensor_events(
+        self,
+        client_id: Optional[str] = None,
+        limit: int = 50,
+        unacknowledged_only: bool = False,
+    ) -> List[SensorEvent]:
+        """Retrieve stored sensor events."""
+        with self._lock:
+            return self._store.get_sensor_events(
+                client_id=client_id,
+                limit=limit,
+                unacknowledged_only=unacknowledged_only,
+            )
+
+    def acknowledge_sensor_event(self, event_id: int) -> bool:
+        """Acknowledge a stored sensor event."""
+        with self._lock:
+            return self._store.acknowledge_sensor_event(event_id)
 
     # =========================================================================
     # LONG-TERM MEMORY MANAGEMENT
@@ -362,27 +447,25 @@ class MemoryManager:
     def format_conversation_context(
         self,
         limit: Optional[int] = None,
+        session_id: Optional[str] = None,
     ) -> str:
-        """Format recent conversation turns into a clean, bounded text block.
-
-        Turns are presented in strict chronological order (oldest to newest).
-
-        Args:
-            limit: Maximum turns to format. Defaults to default_context_turns.
-
-        Returns:
-            str: Formatted conversation block, or empty string if no turns exist.
-        """
-        turns = self.get_recent_conversation(limit=limit)
+        """Format recent conversation turns for a session into a clean, bounded text block."""
+        turns = self.get_recent_conversation(limit=limit, session_id=session_id)
         if not turns:
             return ""
 
         lines = ["[CONVERSATION HISTORY]"]
         for turn in turns:
+            u_safe, _ = self._privacy_guard.validate_text(turn.user_message)
+            a_safe, _ = self._privacy_guard.validate_text(turn.assistant_message)
+            if not (u_safe and a_safe):
+                continue
             lines.append(f"User: {turn.user_message}")
             lines.append(f"Assistant: {turn.assistant_message}")
             lines.append("")  # Empty separator between turns
 
+        if len(lines) <= 1:
+            return ""
         return "\n".join(lines).strip()
 
     def format_memory_context(
@@ -411,8 +494,13 @@ class MemoryManager:
 
         lines = ["[LONG-TERM MEMORY]"]
         for entry in sorted_memories:
+            safe, _ = self._privacy_guard.validate(entry.category, entry.key, entry.value)
+            if not safe:
+                continue
             lines.append(f"- {entry.category}/{entry.key}: {entry.value}")
 
+        if len(lines) <= 1:
+            return ""
         return "\n".join(lines).strip()
 
     def build_context(
@@ -421,6 +509,7 @@ class MemoryManager:
         include_memories: bool = True,
         conversation_limit: Optional[int] = None,
         memory_category: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> str:
         """Construct a unified, deterministic context string for LLM ingestion.
 
@@ -441,7 +530,10 @@ class MemoryManager:
             sections: List[str] = []
 
             if include_conversation:
-                conv_text = self.format_conversation_context(limit=conversation_limit)
+                conv_text = self.format_conversation_context(
+                    limit=conversation_limit,
+                    session_id=session_id,
+                )
                 if conv_text:
                     sections.append(conv_text)
 

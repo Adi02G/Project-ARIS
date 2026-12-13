@@ -16,6 +16,7 @@ from agents.internet_agent import InternetAgent
 from agents.vision_agent import VisionAgent
 from agents.media_agent import MediaAgent
 from tools.media_player import MediaState
+from memory.memory_interface import DEFAULT_CLIENT_ID, DEFAULT_SESSION_ID
 from memory.memory_manager import MemoryManager
 from memory.privacy_guard import PrivacyViolationError
 
@@ -104,6 +105,239 @@ def _clean_for_speech(text: str) -> str:
     return cleaned
 
 
+_EVIDENCE_RELEVANCE_STOP_WORDS = {
+    "who", "what", "where", "when", "why", "how", "which", "is", "are", "was",
+    "were", "be", "been", "being", "the", "a", "an", "of", "in", "on", "at",
+    "for", "to", "from", "by", "with", "about", "tell", "me", "show", "search",
+    "lookup", "google", "current", "present", "today", "todays", "latest",
+    "recent", "new", "news", "does", "did", "do", "can", "could", "would",
+    "should", "will", "please", "find", "give", "and", "or", "that", "this",
+    "online", "web", "internet",
+}
+
+_GENERIC_LOCATION_MODIFIERS = {
+    "north", "south", "east", "west", "central", "upper", "lower", "inner", "outer"
+}
+
+_RECOGNIZED_ALIASES = {
+    "united states": {"us", "usa", "u.s.", "u.s.a.", "america", "american"},
+    "united states of america": {"us", "usa", "u.s.", "u.s.a.", "america", "american"},
+    "usa": {"united states", "us", "u.s.", "america", "american"},
+    "us": {"united states", "usa", "america", "american"},
+    "united kingdom": {"uk", "u.k.", "britain", "british", "great britain"},
+    "uk": {"united kingdom", "britain", "british", "great britain"},
+    "britain": {"united kingdom", "uk", "british"},
+    "great britain": {"united kingdom", "uk", "british"},
+    "india": {"indian", "bharat"},
+    "uae": {"united arab emirates", "emirates", "emirati"},
+    "united arab emirates": {"uae", "emirates", "emirati"},
+    "milan": {"milano"},
+    "milano": {"milan"},
+    "bangalore": {"bengaluru"},
+    "bengaluru": {"bangalore"},
+}
+
+_MORPHOLOGICAL_VARIANTS = {
+    "biology": {"biological", "biologist", "biologists"},
+    "biological": {"biology", "biologist", "biologists"},
+    "economy": {"economic", "economics", "economist", "economists"},
+    "economic": {"economy", "economics", "economist", "economists"},
+    "astronomy": {"astronomical", "astronomer", "astronomers"},
+    "climate": {"climatic"},
+    "technology": {"technological"},
+}
+
+_OFFICE_CONTEXT_TERMS = {
+    "minister", "ministry", "ministerial", "governor", "gubernatorial",
+    "president", "presidential", "presidency", "mayor", "mayoral",
+    "chancellor", "premier", "capital", "government", "govt",
+    "administration", "cabinet", "office", "elected", "election",
+    "sworn", "swearing", "leader", "leadership", "head of state",
+    "head of government", "politician", "political", "incumbent",
+    "tenure", "term", "oath", "parliament", "assembly", "legislature",
+    "ruler", "ruling", "monarch", "king", "queen",
+}
+
+
+def _extract_evidence_body(evidence_summary: str) -> str:
+    """Extract search results body by stripping echoed query header line if present."""
+    if not evidence_summary or not isinstance(evidence_summary, str) or not evidence_summary.strip():
+        return ""
+    lines = evidence_summary.strip().split("\n")
+    if lines and re.match(
+        r"^(?:(?:[A-Za-z\s]+)?SEARCH (?:RESULTS|EVIDENCE)|TAVILY SEARCH RESULTS)\s+for\s+['\"].+?['\"]:",
+        lines[0].strip(),
+        re.IGNORECASE,
+    ):
+        return "\n".join(lines[1:]).strip()
+    return evidence_summary.strip()
+
+
+def _entity_matches(clean_entity: str, evidence_tokens: set, evidence_lower: str) -> bool:
+    """Conservative, explainable entity matching with explicit aliases and morphology."""
+    ent_lower = clean_entity.lower()
+
+    # Word boundary match with simple possessive/plural
+    if re.search(r"\b" + re.escape(ent_lower) + r"(?:'s|s)?\b", evidence_lower):
+        return True
+
+    # Explicit recognized aliases
+    for alias in _RECOGNIZED_ALIASES.get(ent_lower, set()):
+        if alias in evidence_tokens or re.search(r"\b" + re.escape(alias) + r"\b", evidence_lower):
+            return True
+
+    # Explicit morphological variants
+    for variant in _MORPHOLOGICAL_VARIANTS.get(ent_lower, set()):
+        if variant in evidence_tokens or re.search(r"\b" + re.escape(variant) + r"\b", evidence_lower):
+            return True
+
+    # Token-level matching for compound/multi-word entities
+    tokens = [
+        w for w in re.findall(r"[a-zA-Z0-9]+", ent_lower)
+        if w not in _EVIDENCE_RELEVANCE_STOP_WORDS and len(w) >= 3
+    ]
+    if not tokens:
+        return False
+
+    modifiers = [w for w in tokens if w in _GENERIC_LOCATION_MODIFIERS]
+    distinctive = [w for w in tokens if w not in _GENERIC_LOCATION_MODIFIERS]
+
+    if distinctive:
+        # All distinctive tokens must be matched
+        for dt in distinctive:
+            dt_matched = (
+                dt in evidence_tokens
+                or bool(re.search(r"\b" + re.escape(dt) + r"(?:'s|s)?\b", evidence_lower))
+                or any(a in evidence_tokens for a in _RECOGNIZED_ALIASES.get(dt, set()))
+                or any(v in evidence_tokens for v in _MORPHOLOGICAL_VARIANTS.get(dt, set()))
+            )
+            if not dt_matched:
+                return False
+        # If generic modifiers (e.g. "north", "south") exist, they must also match
+        if modifiers:
+            for m in modifiers:
+                if m not in evidence_tokens:
+                    return False
+        return True
+
+    # Only generic modifiers present (rare fallback)
+    return all(m in evidence_tokens for m in modifiers)
+
+
+def _has_office_support(role: str, evidence_tokens: set, evidence_lower: str) -> bool:
+    """Verify that evidence body contains terms supporting the requested political/governance office."""
+    role_lower = role.lower()
+    if role_lower in evidence_lower:
+        return True
+    role_words = [
+        w for w in re.findall(r"[a-zA-Z0-9]+", role_lower)
+        if w not in _EVIDENCE_RELEVANCE_STOP_WORDS
+    ]
+    for rw in role_words:
+        if rw in evidence_tokens or rw in _OFFICE_CONTEXT_TERMS:
+            if rw in evidence_tokens:
+                return True
+    for ct in _OFFICE_CONTEXT_TERMS:
+        if ct in evidence_tokens or ct in evidence_lower:
+            return True
+    return False
+
+
+def check_search_relevance(
+    query: str, evidence_summary: str, original_text: str = ""
+) -> tuple[bool, str]:
+    """Conservative, deterministic evidence-relevance gate for live-information search results.
+
+    Verifies that search evidence contains support signals for the requested entity or jurisdiction
+    and requested role before sending evidence to the LLM for answer synthesis.
+
+    Returns:
+        (True, "ok") if evidence contains adequate relevance signals.
+        (False, reason_string) if evidence fails relevance / support signals.
+
+    Note:
+        This gate checks relevance and support signals only; it does NOT verify factual truth.
+    """
+    if not evidence_summary or not isinstance(evidence_summary, str) or not evidence_summary.strip():
+        return False, "empty_evidence"
+
+    clean_evidence = evidence_summary.strip()
+    if clean_evidence.lower().startswith("no usable results"):
+        return False, "unusable_evidence"
+
+    evidence_body = _extract_evidence_body(clean_evidence)
+    if not evidence_body:
+        return False, "empty_evidence_body"
+
+    evidence_lower = evidence_body.lower()
+    evidence_tokens = set(re.findall(r"[a-zA-Z0-9]+", evidence_lower))
+
+    input_text = original_text.strip() if original_text and original_text.strip() else query.strip()
+
+    # 1. Jurisdiction / Political Office Check
+    role = None
+    jurisdiction = None
+    m_office = re.search(
+        r"\b(chief\s+minister|prime\s+minister|president|governor|mayor|capital|premier|chancellor)\s+(?:of|for|in)\s+([^?.,;!]+)",
+        input_text,
+        re.IGNORECASE,
+    )
+    if m_office:
+        role = m_office.group(1).strip()
+        jurisdiction = m_office.group(2).strip()
+    else:
+        m_rev = re.search(
+            r"\b(?:who\s+is\s+)?([a-zA-Z\s]+?)('s)?\s+(chief\s+minister|prime\s+minister|president|governor|mayor|capital|premier|chancellor)\b",
+            input_text,
+            re.IGNORECASE,
+        )
+        if m_rev:
+            cand = m_rev.group(1).strip()
+            cand = re.sub(r"^(?:who|what|where|tell\s+me|is|the)\s+", "", cand, flags=re.IGNORECASE).strip()
+            if cand:
+                jurisdiction = cand
+                role = m_rev.group(3).strip()
+
+    if not jurisdiction:
+        m_weather = re.search(
+            r"\b(?:weather|temperature|forecast)\s+(?:in|of|for|at)\s+([^?.,;!]+)",
+            input_text,
+            re.IGNORECASE,
+        )
+        if m_weather:
+            jurisdiction = m_weather.group(1).strip()
+
+    if not jurisdiction:
+        m_topic = re.search(
+            r"\b(?:developments?|news|updates?|versions?|research(?:\s+papers?)?)\s+(?:in|on|about|for|regarding|of)\s+([^?.,;!]+)",
+            input_text,
+            re.IGNORECASE,
+        )
+        if m_topic:
+            jurisdiction = m_topic.group(1).strip()
+
+    if jurisdiction:
+        clean_jur = re.sub(r"^(?:the|a|an)\s+", "", jurisdiction, flags=re.IGNORECASE).strip()
+        if not _entity_matches(clean_jur, evidence_tokens, evidence_lower):
+            return False, f"jurisdiction_mismatch: {clean_jur!r} not supported in evidence"
+        if role and not _has_office_support(role, evidence_tokens, evidence_lower):
+            return False, f"office_support_missing: no governance or leadership terms for {role!r} in evidence"
+        return True, "ok"
+
+    # 2. General Query Salient Tokens Fallback
+    salient_tokens = [
+        w for w in re.findall(r"[a-zA-Z0-9]+", input_text.lower())
+        if w not in _EVIDENCE_RELEVANCE_STOP_WORDS and len(w) >= 3
+    ]
+    if salient_tokens:
+        for t in salient_tokens:
+            if _entity_matches(t, evidence_tokens, evidence_lower):
+                return True, "ok"
+        return False, f"no_salient_terms_supported: none of {salient_tokens[:3]} found in evidence"
+
+    return True, "ok"
+
+
 class Orchestrator:
     """Central coordination layer for ARIS."""
 
@@ -118,6 +352,7 @@ class Orchestrator:
         media_agent: Optional[MediaAgent] = None,
         memory_manager: Optional[Any] = None,
         fact_extractor: Optional[Any] = None,
+        chat_memory: bool = True,
         tts_enqueue_callback=None,
         stream_text_callback=None,
         camera_callback=None,
@@ -174,6 +409,8 @@ class Orchestrator:
         else:
             self.memory_manager = memory_manager
 
+        self._closed = False
+        self.chat_memory = bool(chat_memory)
         # Fact Extractor Initialization (Dependency Injection or Default FactExtractor)
         if fact_extractor is not None:
             self.fact_extractor = fact_extractor
@@ -188,7 +425,7 @@ class Orchestrator:
                 print(f"[ORCHESTRATOR] FactExtractor initialization fallback: {e}", flush=True)
                 self.fact_extractor = None
 
-        self.permanent_memory = [{"role": "system", "content": self.system_prompt}]
+
 
     @property
     def session_memory(self) -> list:
@@ -214,8 +451,17 @@ class Orchestrator:
             except Exception:
                 pass
 
-    def record_turn(self, user_message: str, assistant_message: str, metadata: Optional[dict] = None) -> bool:
+    def record_turn(
+        self,
+        user_message: str,
+        assistant_message: str,
+        metadata: Optional[dict] = None,
+        session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> bool:
         """Record a complete user <-> assistant conversation turn in MemoryManager."""
+        if not self.chat_memory:
+            return False
         if not self.memory_manager:
             return False
         clean_user = user_message.strip() if user_message else ""
@@ -227,13 +473,21 @@ class Orchestrator:
                 user_message=clean_user,
                 assistant_message=clean_assistant,
                 metadata=metadata,
+                session_id=session_id,
+                client_id=client_id,
             )
             return True
         except Exception as e:
-            print(f"[ORCHESTRATOR] Failed to record conversation turn: {e}", flush=True)
+            if isinstance(e, PrivacyViolationError):
+                print(f"[ORCHESTRATOR] Privacy guard blocked sensitive conversation turn: reason={e.reason}", flush=True)
+            else:
+                print(f"[ORCHESTRATOR] Failed to record conversation turn: {e}", flush=True)
             return False
 
     def close(self):
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
         """Release allocated resources, closing fact extractor and memory manager if active."""
         if hasattr(self, "fact_extractor") and self.fact_extractor and hasattr(self.fact_extractor, "close"):
             try:
@@ -257,7 +511,12 @@ class Orchestrator:
             pass
         return None
 
-    def execute_action(self, action_data: dict) -> str | None:
+    def execute_action(
+        self,
+        action_data: dict,
+        record_turn_func: Optional[Callable[[str, str], None]] = None,
+        original_user_text: Optional[str] = None,
+    ) -> str | None:
         """Execute a recognized tool action and return the result string."""
         raw_action = action_data.get("action", "").lower().strip()
         value = action_data.get("value") or action_data.get("query")
@@ -294,25 +553,31 @@ class Orchestrator:
 
         elif action == "capture_image":
             if self.vision_agent:
-                self._handle_vision_request(text=value or "Describe what you see.", img_path=None)
+                self._handle_vision_request(
+                    text=value or "Describe what you see.",
+                    img_path=None,
+                    record_turn_func=record_turn_func,
+                    original_user_text=original_user_text,
+                )
                 return "VISION_AGENT_EXECUTED"
             return "IMAGE_CAPTURE_TRIGGERED"
 
         return None
 
-    def reset_memory(self):
-        """Reset conversation session memory."""
+    def reset_memory(self, session_id: Optional[str] = None):
+        """Reset conversation session memory for the specified session."""
         if self.memory_manager:
             try:
-                self.memory_manager.clear_conversation()
+                self.memory_manager.clear_conversation(session_id=session_id)
             except Exception as e:
                 print(f"[ORCHESTRATOR] Failed to clear conversation memory: {e}", flush=True)
-        self.permanent_memory = [{"role": "system", "content": self.system_prompt}]
+
 
     def _handle_memory_request(
         self,
         text: str,
         intent_result: Any,
+        session_id: Optional[str] = None,
         img_path: Optional[str] = None,
         record_turn_func: Optional[Callable[[str, str], None]] = None,
     ) -> None:
@@ -326,7 +591,7 @@ class Orchestrator:
         if action == "memory_clear":
             scope = action_data.get("scope", "all_memories")
             if scope == "conversation":
-                self.reset_memory()
+                self.reset_memory(session_id=session_id)
                 response_text = "Okay, I have cleared our conversation history."
             else:
                 if self.memory_manager:
@@ -355,7 +620,9 @@ class Orchestrator:
                 value = action_data.get("value", "")
                 try:
                     existing = self.memory_manager.get_memory_by_key(category, key)
-                    self.memory_manager.upsert_memory(category=category, key=key, value=value)
+                    saved_id = self.memory_manager.upsert_memory(category=category, key=key, value=value)
+                    if not saved_id:
+                        raise RuntimeError("Memory store did not return a valid record ID.")
                     display_key = key.replace("favorite_", "favorite ").replace("_", " ")
                     if existing:
                         response_text = f"I've updated your {display_key}: it is now {value}."
@@ -365,6 +632,10 @@ class Orchestrator:
                         elif key == "city":
                             response_text = f"I will remember that you live in {value}."
                         elif key.startswith("favorite_"):
+                            response_text = f"I will remember that your {display_key} is {value}."
+                        elif key in ("music_preference", "food_preference", "preference"):
+                            response_text = f"I will remember your {display_key}: {value}."
+                        else:
                             response_text = f"I will remember that your {display_key} is {value}."
                 except PrivacyViolationError as e:
                     print(f"[ORCHESTRATOR] Privacy guard blocked sensitive memory: category={category}, key={key}, reason={e.reason}", flush=True)
@@ -654,18 +925,69 @@ class Orchestrator:
             record_turn_func(text, clean_spoken)
         return True
 
-    def handle_request(self, text: str, img_path: str = None, is_interrupted_func=None):
+    def handle_request(
+        self,
+        text: str,
+        img_path: str = None,
+        is_interrupted_func=None,
+        session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+        client_type: Optional[str] = None,
+    ):
         """Coordinate LLM reasoning, state updates, tool dispatch, and speech synthesis."""
+        active_session_id = (
+            session_id.strip()
+            if isinstance(session_id, str) and session_id.strip()
+            else DEFAULT_SESSION_ID
+        )
+        active_client_id = (
+            client_id.strip()
+            if isinstance(client_id, str) and client_id.strip()
+            else DEFAULT_CLIENT_ID
+        )
+        active_client_type = (
+            client_type.strip()
+            if isinstance(client_type, str) and client_type.strip()
+            else "legacy"
+        )
+        if (
+            (session_id is not None or client_id is not None)
+            and self.memory_manager
+            and hasattr(self.memory_manager, "register_session")
+        ):
+            try:
+                self.memory_manager.register_session(
+                    session_id=active_session_id,
+                    client_id=active_client_id,
+                    client_type=active_client_type,
+                )
+            except Exception as e:
+                print(f"[ORCHESTRATOR] Session registration warning: {e}", flush=True)
         turn_recorded = False
         intent_result = None
 
         def _record_completed_turn(user_msg: str, assistant_msg: str):
             nonlocal turn_recorded
             if not turn_recorded:
-                success = self.record_turn(user_msg, assistant_msg)
+                success = self.record_turn(
+                    user_msg,
+                    assistant_msg,
+                    session_id=active_session_id,
+                    client_id=active_client_id,
+                )
                 turn_recorded = True
                 curr_intent = getattr(intent_result, "intent", None) if intent_result is not None else None
-                if success and hasattr(self, "fact_extractor") and self.fact_extractor and curr_intent != Intent.MEMORY_REQUEST:
+                if (
+                    success
+                    and hasattr(self, "fact_extractor")
+                    and self.fact_extractor
+                    and curr_intent not in (
+                        Intent.MEMORY_REQUEST,
+                        Intent.MEDIA_REQUEST,
+                        Intent.VISION_REQUEST,
+                        Intent.SYSTEM_COMMAND,
+                    )
+                ):
                     try:
                         self.fact_extractor.process_turn_async(user_msg, assistant_msg)
                     except Exception as e:
@@ -707,6 +1029,7 @@ class Orchestrator:
             self._handle_memory_request(
                 text=text,
                 intent_result=intent_result,
+                session_id=active_session_id,
                 img_path=img_path,
                 record_turn_func=_record_completed_turn,
             )
@@ -722,7 +1045,11 @@ class Orchestrator:
                 return
 
         elif intent_result.intent == Intent.VISION_REQUEST:
-            self._handle_vision_request(text=text, img_path=img_path)
+            self._handle_vision_request(
+                text=text,
+                img_path=img_path,
+                record_turn_func=_record_completed_turn,
+            )
             return
 
         elif intent_result.intent == Intent.COMPLEX_MULTI_STEP_TASK and intent_result.is_compound:
@@ -766,15 +1093,36 @@ class Orchestrator:
             query = intent_result.entity or text
             search_result = self.execute_action({"action": "search_web", "value": query})
             if search_result == "SEARCH_OFFLINE":
-                self._speak_and_record("I cannot search the web because I am offline.", img_path)
+                msg = "I cannot search the web because I am offline."
+                self._speak_and_record(msg, img_path)
+                _record_completed_turn(text, msg)
                 return
             elif search_result == "SEARCH_EMPTY":
-                self._speak_and_record("I searched, but I could not find any information about that.", img_path)
+                msg = "I searched, but I could not find any information about that."
+                self._speak_and_record(msg, img_path)
+                _record_completed_turn(text, msg)
                 return
             elif search_result == "SEARCH_ERROR":
-                self._speak_and_record("I cannot reach the internet right now.", img_path)
+                msg = "I cannot reach the internet right now."
+                self._speak_and_record(msg, img_path)
+                _record_completed_turn(text, msg)
                 return
             elif search_result:
+                is_relevant, reason = check_search_relevance(
+                    query=query, evidence_summary=search_result, original_text=text
+                )
+                if not is_relevant:
+                    print(
+                        f"[ORCHESTRATOR] Evidence relevance gate rejected search result: {reason}",
+                        flush=True,
+                    )
+                    unverified_msg = (
+                        "I searched, but I could not verify that information from the results."
+                    )
+                    self._speak_and_record(unverified_msg, img_path)
+                    _record_completed_turn(text, unverified_msg)
+                    return
+
                 summary_prompt = [
                     {
                         "role": "system",
@@ -803,7 +1151,12 @@ class Orchestrator:
                 return
 
         elif intent_result.intent == Intent.MEDIA_REQUEST:
-            self._handle_media_request(text=text, entity=intent_result.entity, img_path=img_path)
+            self._handle_media_request(
+                text=text,
+                entity=intent_result.entity,
+                img_path=img_path,
+                record_turn_func=_record_completed_turn,
+            )
             return
 
         # 3. Standard Local LLM Reasoning & Streaming Path (General query, Vision with image, or Fallback)
@@ -820,8 +1173,9 @@ class Orchestrator:
             if self.memory_manager:
                 try:
                     history_context = self.memory_manager.build_context(
-                        include_conversation=True,
+                        include_conversation=self.chat_memory,
                         include_memories=True,
+                        session_id=active_session_id,
                     )
                 except Exception as e:
                     print(f"[ORCHESTRATOR] Failed to retrieve conversation context: {e}", flush=True)
@@ -896,11 +1250,16 @@ class Orchestrator:
             if is_action_mode:
                 action_data = self.extract_action(full_response)
                 if action_data:
-                    tool_result = self.execute_action(action_data)
+                    tool_result = self.execute_action(
+                        action_data,
+                        record_turn_func=_record_completed_turn,
+                        original_user_text=text,
+                    )
 
                     if tool_result and tool_result.startswith("CHAT_FALLBACK::"):
                         chat_text = tool_result.split("::", 1)[1]
                         self._speak_and_record(chat_text, img_path)
+                        _record_completed_turn(text, chat_text)
                         return
 
                     if tool_result == "VISION_AGENT_EXECUTED":
@@ -910,20 +1269,35 @@ class Orchestrator:
                         if self.camera_callback:
                             new_img = self.camera_callback()
                             if new_img:
-                                self.handle_request(text, img_path=new_img, is_interrupted_func=is_interrupted_func)
+                                self.handle_request(
+                                    text,
+                                    img_path=new_img,
+                                    is_interrupted_func=is_interrupted_func,
+                                    session_id=active_session_id,
+                                    client_id=active_client_id,
+                                    client_type=active_client_type,
+                                )
                                 return
 
                     elif tool_result == "INVALID_ACTION":
-                        self._speak_and_record("I am not sure how to do that.", img_path)
+                        msg = "I am not sure how to do that."
+                        self._speak_and_record(msg, img_path)
+                        _record_completed_turn(text, msg)
 
                     elif tool_result == "SEARCH_OFFLINE":
-                        self._speak_and_record("I cannot search the web because I am offline.", img_path)
+                        msg = "I cannot search the web because I am offline."
+                        self._speak_and_record(msg, img_path)
+                        _record_completed_turn(text, msg)
 
                     elif tool_result == "SEARCH_EMPTY":
-                        self._speak_and_record("I searched, but I couldn't find any news about that.", img_path)
+                        msg = "I searched, but I couldn't find any news about that."
+                        self._speak_and_record(msg, img_path)
+                        _record_completed_turn(text, msg)
 
                     elif tool_result == "SEARCH_ERROR":
-                        self._speak_and_record("I cannot reach the internet right now.", img_path)
+                        msg = "I cannot reach the internet right now."
+                        self._speak_and_record(msg, img_path)
+                        _record_completed_turn(text, msg)
 
                     elif tool_result:
                         summary_prompt = [
@@ -960,7 +1334,13 @@ class Orchestrator:
             self._speak_and_record("I encountered an error trying to process that.", img_path)
 
 
-    def _handle_vision_request(self, text: str, img_path: Optional[str] = None):
+    def _handle_vision_request(
+        self,
+        text: str,
+        img_path: Optional[str] = None,
+        record_turn_func: Optional[Callable[[str, str], None]] = None,
+        original_user_text: Optional[str] = None,
+    ):
         """Process visual query via VisionAgent with natural language speech response."""
         self.state_manager.set_state(BotStates.THINKING, "ARIS looking...", cam_path=img_path)
         self.state_manager.sound_manager.start_thinking_sound_loop()
@@ -970,9 +1350,17 @@ class Orchestrator:
             if not img_path and self.camera_callback:
                 new_img = self.camera_callback()
                 if new_img:
-                    self._handle_vision_request(text=text, img_path=new_img)
+                    self._handle_vision_request(
+                        text=text,
+                        img_path=new_img,
+                        record_turn_func=record_turn_func,
+                        original_user_text=original_user_text or text,
+                    )
                     return
-            self._speak_and_record("My vision system is not currently configured.", None)
+            unconfigured_msg = "My vision system is not currently configured."
+            self._speak_and_record(unconfigured_msg, None)
+            if record_turn_func:
+                record_turn_func(original_user_text or text, unconfigured_msg)
             return
 
         # Execute vision reasoning
@@ -991,7 +1379,9 @@ class Orchestrator:
         # Format error messages for natural speech without raw JSON or tech jargon
         if result_text.startswith("Vision Error:") or result_text.startswith("OCR Error:"):
             lower_err = result_text.lower()
-            if "camera is unavailable" in lower_err or "failed to capture" in lower_err:
+            if "insufficient memory" in lower_err or "low memory" in lower_err:
+                spoken_response = "I cannot analyze the image because available system memory is too low."
+            elif "camera is unavailable" in lower_err or "failed to capture" in lower_err:
                 spoken_response = "I tried to access the camera, but could not capture an image."
             elif "vision model is unavailable" in lower_err or "backend is unavailable" in lower_err:
                 spoken_response = "I cannot analyze the image because my vision model is unavailable."
@@ -1003,8 +1393,16 @@ class Orchestrator:
             spoken_response = result_text
 
         self._speak_and_record(spoken_response, img_path=final_img)
+        if record_turn_func:
+            record_turn_func(original_user_text or text, spoken_response)
 
-    def _handle_media_request(self, text: str, entity: Optional[str] = None, img_path: Optional[str] = None):
+    def _handle_media_request(
+        self,
+        text: str,
+        entity: Optional[str] = None,
+        img_path: Optional[str] = None,
+        record_turn_func: Optional[Callable[[str, str], None]] = None,
+    ):
         """Process media playback request or control command via MediaAgent."""
         if not self.media_agent:
             norm = text.lower().strip()
@@ -1025,6 +1423,8 @@ class Orchestrator:
                 )
                 msg = "Nothing is playing right now." if is_valid_control else "Media playback isn't available."
             self._speak_and_record(msg, img_path)
+            if record_turn_func:
+                record_turn_func(text, msg)
             return
 
         lower = text.lower().strip().rstrip(".!?,;:")
@@ -1040,6 +1440,8 @@ class Orchestrator:
             except Exception:
                 msg = "I could not pause the music."
             self._speak_and_record(msg, img_path)
+            if record_turn_func:
+                record_turn_func(text, msg)
             return
 
         # 2. Resume command
@@ -1053,6 +1455,8 @@ class Orchestrator:
             except Exception:
                 msg = "I could not resume playback."
             self._speak_and_record(msg, img_path)
+            if record_turn_func:
+                record_turn_func(text, msg)
             return
 
         # 3. Stop command
@@ -1061,7 +1465,10 @@ class Orchestrator:
                 self.media_agent.stop()
             except Exception:
                 pass
-            self._speak_and_record("Music stopped.", img_path)
+            stop_msg = "Music stopped."
+            self._speak_and_record(stop_msg, img_path)
+            if record_turn_func:
+                record_turn_func(text, stop_msg)
             return
 
 
@@ -1086,9 +1493,11 @@ class Orchestrator:
 
         self.state_manager.sound_manager.stop_thinking_sound_loop()
         self._speak_and_record(spoken_text, img_path)
+        if record_turn_func:
+            record_turn_func(text, spoken_text)
 
     def _speak_and_record(self, text: str, img_path: str = None):
-        """Helper to send a message to TTS, screen, and session memory."""
+        """Helper to send a message to TTS and screen display."""
         self.state_manager.sound_manager.stop_thinking_sound_loop()
         clean_text = _clean_for_speech(text)
         if not clean_text:

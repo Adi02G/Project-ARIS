@@ -8,12 +8,15 @@ for unit testing and offline development without disk or database dependencies.
 from copy import deepcopy
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from memory.memory_interface import (
     BaseMemoryStore,
     ConversationTurn,
+    DEFAULT_SESSION_ID,
     MemoryEntry,
+    SensorEvent,
+    SessionRecord,
 )
 
 
@@ -29,8 +32,11 @@ class MockMemoryStore(BaseMemoryStore):
         self._lock = threading.RLock()
         self._memories: Dict[int, MemoryEntry] = {}
         self._conversation: List[ConversationTurn] = []
+        self._sessions: Dict[str, SessionRecord] = {}
+        self._sensor_events: List[SensorEvent] = []
         self._next_memory_id: int = 1
         self._next_turn_id: int = 1
+        self._next_sensor_id: int = 1
 
     # =========================================================================
     # LONG-TERM MEMORY METHODS
@@ -187,28 +193,101 @@ class MockMemoryStore(BaseMemoryStore):
             self._conversation.append(stored_turn)
             return assigned_id
 
-    def get_recent_conversation(self, limit: int = 10) -> List[ConversationTurn]:
-        """Retrieve up to limit most recent conversation turns in chronological order.
-
-        Args:
-            limit: Maximum turns to return. If limit <= 0, returns empty list.
-
-        Returns:
-            List[ConversationTurn]: Chronologically ordered list of conversation turns.
-        """
+    def get_recent_conversation(
+        self,
+        limit: int = 10,
+        session_id: Optional[str] = None,
+    ) -> List[ConversationTurn]:
+        """Retrieve up to limit most recent conversation turns for a session."""
         with self._lock:
             if limit <= 0:
                 return []
-            slice_turns = self._conversation[-limit:]
+            target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
+            session_turns = [t for t in self._conversation if t.session_id == target_session]
+            slice_turns = session_turns[-limit:]
             return [deepcopy(t) for t in slice_turns]
 
-    def clear_conversation(self) -> int:
-        """Clear all conversation turns. Leaves long-term memories intact.
-
-        Returns:
-            int: Number of conversation turns cleared.
-        """
+    def clear_conversation(self, session_id: Optional[str] = None) -> int:
+        """Clear conversation turns for a session. Leaves other sessions and memories intact."""
         with self._lock:
-            count = len(self._conversation)
-            self._conversation.clear()
-            return count
+            target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
+            kept = [t for t in self._conversation if t.session_id != target_session]
+            removed = len(self._conversation) - len(kept)
+            self._conversation = kept
+            return removed
+
+    # =========================================================================
+    # SESSION REGISTRY & SENSOR EVENT METHODS
+    # =========================================================================
+
+    def register_session(
+        self,
+        session_id: str,
+        client_id: str,
+        client_type: str = "api_client",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> SessionRecord:
+        with self._lock:
+            now = time.time()
+            existing = self._sessions.get(session_id)
+            if existing is not None:
+                existing.last_active_at = now
+                if metadata:
+                    existing.metadata.update(metadata)
+                return deepcopy(existing)
+            rec = SessionRecord(
+                session_id=session_id,
+                client_id=client_id,
+                client_type=client_type,
+                created_at=now,
+                last_active_at=now,
+                metadata=deepcopy(metadata) if metadata else {},
+            )
+            self._sessions[rec.session_id] = rec
+            return deepcopy(rec)
+
+    def get_session(self, session_id: str) -> Optional[SessionRecord]:
+        with self._lock:
+            rec = self._sessions.get((session_id or "").strip())
+            return deepcopy(rec) if rec is not None else None
+
+    def save_sensor_event(self, event: SensorEvent) -> int:
+        if not isinstance(event, SensorEvent):
+            raise TypeError(f"Expected SensorEvent instance, got {type(event).__name__}")
+        with self._lock:
+            stored = deepcopy(event)
+            if stored.id is None:
+                stored.id = self._next_sensor_id
+                self._next_sensor_id += 1
+            elif stored.id >= self._next_sensor_id:
+                self._next_sensor_id = stored.id + 1
+            self._sensor_events.append(stored)
+            return int(stored.id)
+
+    def get_sensor_events(
+        self,
+        client_id: Optional[str] = None,
+        limit: int = 50,
+        unacknowledged_only: bool = False,
+    ) -> List[SensorEvent]:
+        with self._lock:
+            if limit <= 0:
+                return []
+            filtered = self._sensor_events
+            if client_id is not None:
+                cid = client_id.strip()
+                filtered = [e for e in filtered if e.client_id == cid]
+            if unacknowledged_only:
+                filtered = [e for e in filtered if not e.acknowledged]
+            ordered = sorted(filtered, key=lambda e: (e.timestamp, e.id or 0), reverse=True)
+            return [deepcopy(e) for e in ordered[:limit]]
+
+    def acknowledge_sensor_event(self, event_id: int) -> bool:
+        if not isinstance(event_id, int) or event_id <= 0:
+            return False
+        with self._lock:
+            for e in self._sensor_events:
+                if e.id == event_id:
+                    e.acknowledged = True
+                    return True
+            return False

@@ -10,7 +10,8 @@ import ollama
 
 
 DEFAULT_OLLAMA_OPTIONS = {
-    "keep_alive": "-1",
+    "keep_alive": -1,
+    "num_ctx": 2048,
     "num_thread": 4,
     "temperature": 0.7,
     "top_k": 40,
@@ -46,11 +47,15 @@ class OllamaBackend(BaseLLMBackend):
     """Ollama implementation for local text and vision models."""
 
     def __init__(self, default_options: dict = None):
-        self.default_options = default_options or DEFAULT_OLLAMA_OPTIONS.copy()
+        self.default_options = {**DEFAULT_OLLAMA_OPTIONS, **(default_options or {})}
 
     def warm_up(self, model: str):
         try:
-            ollama.generate(model=model, prompt="", keep_alive=-1)
+            opts = self.default_options.copy()
+            keep_alive = opts.pop("keep_alive", -1)
+            if isinstance(keep_alive, str) and (keep_alive.isdigit() or (keep_alive.startswith('-') and keep_alive[1:].isdigit())):
+                keep_alive = int(keep_alive)
+            ollama.generate(model=model, prompt="", keep_alive=keep_alive, options=opts)
             return True
         except Exception as e:
             print(f"[LLM] Failed to warm up {model}: {e}", flush=True)
@@ -65,12 +70,20 @@ class OllamaBackend(BaseLLMBackend):
 
     def chat(self, model: str, messages: list, options: dict = None) -> str:
         opts = {**self.default_options, **(options or {})}
-        response = ollama.chat(model=model, messages=messages, stream=False, options=opts)
+        keep_alive = opts.pop("keep_alive", None)
+        kwargs = {"options": opts}
+        if keep_alive is not None:
+            kwargs["keep_alive"] = keep_alive
+        response = ollama.chat(model=model, messages=messages, stream=False, **kwargs)
         return response["message"]["content"]
 
     def chat_stream(self, model: str, messages: list, options: dict = None):
         opts = {**self.default_options, **(options or {})}
-        return ollama.chat(model=model, messages=messages, stream=True, options=opts)
+        keep_alive = opts.pop("keep_alive", None)
+        kwargs = {"options": opts}
+        if keep_alive is not None:
+            kwargs["keep_alive"] = keep_alive
+        return ollama.chat(model=model, messages=messages, stream=True, **kwargs)
 
 
 class LLMManager:

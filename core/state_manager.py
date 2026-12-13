@@ -27,16 +27,21 @@ class BotStates:
     OFFLINE = "offline"
 
 
+# Module-level audio output lock for shared serialization between SoundManager and TTS playback
+AUDIO_OUTPUT_LOCK = threading.Lock()
+
+
 class SoundManager:
     """Manages sound effects and thinking loops with hardware rate awareness."""
 
-    def __init__(self, base_dir="sounds"):
+    def __init__(self, base_dir="sounds", audio_lock=None):
         self.base_dir = base_dir
         self.greeting_dir = os.path.join(base_dir, "greeting_sounds")
         self.ack_dir = os.path.join(base_dir, "ack_sounds")
         self.thinking_dir = os.path.join(base_dir, "thinking_sounds")
         self.error_dir = os.path.join(base_dir, "error_sounds")
 
+        self.audio_lock = audio_lock if audio_lock is not None else AUDIO_OUTPUT_LOCK
         self.thinking_sound_active = threading.Event()
         self._thinking_thread = None
 
@@ -52,31 +57,32 @@ class SoundManager:
         if not file_path or not os.path.exists(file_path):
             return
 
-        try:
-            with wave.open(file_path, "rb") as wf:
-                file_sr = wf.getframerate()
-                data = wf.readframes(wf.getnframes())
-                audio = np.frombuffer(data, dtype=np.int16)
-
+        with self.audio_lock:
             try:
-                device_info = sd.query_devices(kind="output")
-                native_rate = int(device_info.get("default_samplerate", 48000))
-            except Exception:
-                native_rate = 48000
+                with wave.open(file_path, "rb") as wf:
+                    file_sr = wf.getframerate()
+                    data = wf.readframes(wf.getnframes())
+                    audio = np.frombuffer(data, dtype=np.int16)
 
-            playback_rate = file_sr
-            try:
-                sd.check_output_settings(device=None, samplerate=file_sr)
-            except Exception:
-                playback_rate = native_rate
-                num_samples = int(len(audio) * (native_rate / file_sr))
-                audio = scipy.signal.resample(audio, num_samples).astype(np.int16)
+                try:
+                    device_info = sd.query_devices(kind="output")
+                    native_rate = int(device_info.get("default_samplerate", 48000))
+                except Exception:
+                    native_rate = 48000
 
-            sd.play(audio, playback_rate)
-            sd.wait()
-        except Exception as e:
-            # Sound feedback should never crash the core assistant
-            pass
+                playback_rate = file_sr
+                try:
+                    sd.check_output_settings(device=None, samplerate=file_sr)
+                except Exception:
+                    playback_rate = native_rate
+                    num_samples = int(len(audio) * (native_rate / file_sr))
+                    audio = scipy.signal.resample(audio, num_samples).astype(np.int16)
+
+                sd.play(audio, playback_rate)
+                sd.wait()
+            except Exception as e:
+                # Sound feedback should never crash the core assistant
+                pass
 
     def play_greeting(self):
         """Play a random greeting/ready sound."""
@@ -105,9 +111,12 @@ class SoundManager:
             )
             self._thinking_thread.start()
 
-    def stop_thinking_sound_loop(self):
-        """Stop thinking sound loop."""
+    def stop_thinking_sound_loop(self, timeout=0.5):
+        """Stop thinking sound loop and wait briefly for thread to exit."""
         self.thinking_sound_active.clear()
+        if self._thinking_thread and self._thinking_thread.is_alive():
+            if threading.current_thread() != self._thinking_thread:
+                self._thinking_thread.join(timeout=timeout)
 
     def _run_thinking_loop(self):
         time.sleep(0.5)
@@ -119,6 +128,42 @@ class SoundManager:
                 if not self.thinking_sound_active.is_set():
                     return
                 time.sleep(0.1)
+
+
+class SilentSoundManager(SoundManager):
+    """Headless / silent sound manager for server, background, and test environments.
+
+    Suppresses all laptop speaker playback and thinking sound threads,
+    preventing PortAudio / sounddevice hardware access while preserving
+    the full SoundManager interface.
+    """
+
+    def __init__(self, base_dir="sounds", audio_lock=None):
+        super().__init__(base_dir=base_dir, audio_lock=audio_lock)
+
+    def play_sound(self, file_path):
+        """No-op: suppress audio playback completely."""
+        pass
+
+    def play_greeting(self):
+        """No-op: suppress audio playback completely."""
+        pass
+
+    def play_ack(self):
+        """No-op: suppress audio playback completely."""
+        pass
+
+    def play_error(self):
+        """No-op: suppress audio playback completely."""
+        pass
+
+    def start_thinking_sound_loop(self):
+        """No-op: do not spawn background audio playback loop."""
+        pass
+
+    def stop_thinking_sound_loop(self, timeout=0.5):
+        """No-op."""
+        pass
 
 
 class StateManager:

@@ -75,21 +75,26 @@ class MemoryPrivacyGuard:
     # SENSITIVE VALUE PATTERNS
     # -------------------------------------------------------------------------
 
-    # Explicit inline password statements: "password is ...", "passwd = ..."
+    # Explicit inline password / PIN statements: "password is ...", "passwd = ...", "pin is 4829"
     _INLINE_PASSWORD_VAL_RE = re.compile(
-        r"\b(?:password|passwd|passcode|pin)\s*(?:is|:|=)\s*\S+",
+        r"\b(?:password|passwd|passcode|passphrase)\s*(?:number\s*)?(?:is|:|=)\s*\S+|"
+        r"\b(?:password|passwd|passcode|passphrase|pin)\s+(?:for|to)\s+[A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+){0,2}\s*(?:is|:|=)\s*\S+|"
+        r"\bmy\s+(?:atm\s+|card\s+|bank\s+)?pin\s*(?:number\s*)?(?:is|:|=)\s*\S+|"
+        r"\b(?:atm\s+)?pin\s*(?:number\s*)?(?:is|:|=)\s*\d{4,12}\b",
         re.IGNORECASE,
     )
 
     # API Keys / Token prefixes and structures:
-    # sk_live_..., pk_test_..., api_..., key-..., ghp_... (GitHub), AKIA... (AWS), AIza... (Google)
+    # sk_live_..., pk_test_..., api_..., key-..., ghp_... (GitHub), AKIA... (AWS), AIza... (Google),
+    # inline labeled tokens (api_key=..., token: ... with token-like chars)
     _API_TOKEN_VAL_RE = re.compile(
         r"\b(?:sk|pk|api|key)[_\-](?:live|test|prod)?[_\-]?[a-zA-Z0-9_\-]{16,}\b|"
-        r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}\b|"
-        r"\bAKIA[0-9A-Z]{16}\b|"
+        r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b|"
+        r"\b(?:AKIA|ASIA)[0-9A-Z]{16,}\b|"
         r"\bAIza[0-9A-Za-z\-_]{35}\b|"
         r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b|"  # JWT
-        r"\bbearer\s+[A-Za-z0-9_\-\.]{16,}\b",  # Bearer token
+        r"\bbearer\s+[A-Za-z0-9_\-\.]{16,}\b|"  # Bearer token
+        r"\b(?:api[_\s-]?key|api[_\s-]?secret|access[_\s-]?token|auth[_\s-]?token|secret[_\s-]?key|bearer[_\s-]?token)\s*(?:is|:|=)\s*(?=[A-Za-z0-9_\-\.]{8,}\b)(?=[A-Za-z0-9_\-\.]*(?:\d|[_-]))[A-Za-z0-9_\-\.]+\b",
         re.IGNORECASE,
     )
 
@@ -117,11 +122,15 @@ class MemoryPrivacyGuard:
     # US SSN (XXX-XX-XXXX)
     _SSN_VAL_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 
-    # Indian Aadhaar (XXXX XXXX XXXX or raw 12 digits when key matches)
-    _AADHAAR_FORMATTED_RE = re.compile(r"\b\d{4}\s\d{4}\s\d{4}\b")
+    # Indian Aadhaar (XXXX XXXX XXXX or XXXX-XXXX-XXXX, plus raw 12 digits when key or text mentions aadhaar)
+    _AADHAAR_FORMATTED_RE = re.compile(r"\b\d{4}[-\s]\d{4}[-\s]\d{4}\b")
 
     # Indian PAN (5 uppercase letters, 4 digits, 1 uppercase letter)
     _PAN_VAL_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
+    _PAN_LABELED_RE = re.compile(
+        r"\bpan\s*(?:number|card|id)?\s*(?:is|:|=)?\s*[A-Za-z]{5}[0-9]{4}[A-Za-z]\b",
+        re.IGNORECASE,
+    )
 
     # Passport format (1 letter + 7-8 digits)
     _PASSPORT_VAL_RE = re.compile(r"\b[A-Za-z][0-9]{7,8}\b")
@@ -129,6 +138,47 @@ class MemoryPrivacyGuard:
     # -------------------------------------------------------------------------
     # VALIDATION LOGIC
     # -------------------------------------------------------------------------
+
+    def validate_text(self, text: str) -> Tuple[bool, str]:
+        """Validate free-form text (e.g., conversation messages) for embedded secrets.
+
+        Inspects text content directly without requiring a separate key name.
+        """
+        val_clean = (text or "").strip()
+        if not val_clean:
+            return True, "safe"
+        val_lower = val_clean.lower()
+
+        if self._INLINE_PASSWORD_VAL_RE.search(val_clean):
+            return False, "password_credential_rejected"
+
+        if self._PRIVATE_KEY_PEM_RE.search(val_clean):
+            return False, "private_key_rejected"
+
+        if self._API_TOKEN_VAL_RE.search(val_clean):
+            return False, "api_token_credential_rejected"
+
+        for match in self._CREDIT_CARD_VAL_RE.finditer(val_clean):
+            digits = re.sub(r"\D", "", match.group(0))
+            if len(digits) in (15, 16):
+                return False, "financial_credential_rejected"
+
+        if self._CVV_VAL_RE.search(val_clean):
+            return False, "financial_credential_rejected"
+
+        if self._SSN_VAL_RE.search(val_clean):
+            return False, "government_identifier_rejected"
+
+        if self._AADHAAR_FORMATTED_RE.search(val_clean):
+            return False, "government_identifier_rejected"
+
+        if "aadhaar" in val_lower and re.search(r"\b\d{12}\b", val_clean):
+            return False, "government_identifier_rejected"
+
+        if self._PAN_VAL_RE.search(val_clean) or self._PAN_LABELED_RE.search(val_clean):
+            return False, "government_identifier_rejected"
+
+        return True, "safe"
 
     def validate(self, category: str, key: str, value: str) -> Tuple[bool, str]:
         """Validate whether a candidate memory is safe for long-term persistence.
@@ -165,45 +215,16 @@ class MemoryPrivacyGuard:
             return False, "government_identifier_rejected"
 
         # 2. Value-Based Checks (Secrets embedded in values)
-        # Check for inline password assignment: "My password is abc"
-        if self._INLINE_PASSWORD_VAL_RE.search(val_clean):
-            return False, "password_credential_rejected"
-
-        # Check for private key PEM blocks
-        if self._PRIVATE_KEY_PEM_RE.search(val_clean):
-            return False, "private_key_rejected"
-
-        # Check for API keys, bearer tokens, JWTs
-        if self._API_TOKEN_VAL_RE.search(val_clean):
-            return False, "api_token_credential_rejected"
-
-        # Check for credit card numbers
-        if self._CREDIT_CARD_VAL_RE.search(val_clean):
-            # Verify length without spaces/hyphens is 15 or 16 digits
-            digits = re.sub(r"\D", "", val_clean)
-            if len(digits) in (15, 16):
-                return False, "financial_credential_rejected"
-
-        # Check for CVV in value
-        if self._CVV_VAL_RE.search(val_clean):
-            return False, "financial_credential_rejected"
+        val_safe, val_reason = self.validate_text(val_clean)
+        if not val_safe:
+            return False, val_reason
 
         # Check for standalone 3-4 digit CVV if key mentions cvv or cvc
         if "cvv" in key_clean or "cvc" in key_clean:
             if re.match(r"^\d{3,4}$", val_clean):
                 return False, "financial_credential_rejected"
 
-        # Check for Government Identifiers in value
-        if self._SSN_VAL_RE.search(val_clean):
-            return False, "government_identifier_rejected"
-
-        if self._AADHAAR_FORMATTED_RE.search(val_clean):
-            return False, "government_identifier_rejected"
-
         if "aadhaar" in key_clean and re.match(r"^\d{12}$", val_clean):
-            return False, "government_identifier_rejected"
-
-        if self._PAN_VAL_RE.search(val_clean):
             return False, "government_identifier_rejected"
 
         if "passport" in key_clean and self._PASSPORT_VAL_RE.search(val_clean):

@@ -41,7 +41,10 @@ from agents.vision_agent import VisionAgent
 # =========================================================================
 
 CONFIG_FILE = "config.json"
-MEMORY_FILE = "memory.json"
+DESKTOP_CLIENT_ID = "desktop_local"
+DESKTOP_CLIENT_TYPE = "desktop"
+DESKTOP_SESSION_ID = "desktop_main"
+
 ARIS_IMAGE_FILE = "current_image.jpg"
 WAKE_WORD_MODEL = "./wakeword.onnx"
 WAKE_WORD_THRESHOLD = 0.5
@@ -65,7 +68,7 @@ DEFAULT_CONFIG = {
 
 # LLM SETTINGS
 OLLAMA_OPTIONS = {
-    'keep_alive': '-1',     
+    'keep_alive': -1,     
     'num_thread': 4,
     'temperature': 0.7,     
     'top_k': 40,
@@ -138,6 +141,7 @@ class BotGUI:
         master.title("ARIS — Artificial Responsive Intelligence System")
         master.attributes('-fullscreen', True) 
         master.bind('<Escape>', self.exit_fullscreen)
+        master.bind('<F11>', self.toggle_fullscreen)
         
         # Inputs
         master.bind('<Return>', self.handle_ptt_toggle)
@@ -220,6 +224,7 @@ class BotGUI:
             intent_router=self.intent_router,
             vision_agent=self.vision_agent,
             media_agent=self.media_agent,
+            chat_memory=CURRENT_CONFIG.get("chat_memory", True),
             tts_enqueue_callback=self._enqueue_tts,
             stream_text_callback=self.append_to_text,
             camera_callback=self.capture_image,
@@ -231,8 +236,8 @@ class BotGUI:
         self.current_frame_index = 0
         self.current_overlay_image = None
         
-        self.permanent_memory = self.load_chat_history()
-        self.session_memory = []
+
+
         self.thinking_sound_active = self.sound_manager.thinking_sound_active
         
         self.last_ptt_time = 0 
@@ -290,7 +295,7 @@ class BotGUI:
         self.recording_active.clear()
         self.thinking_sound_active.clear()
         
-        self.save_chat_history()
+
         
         if hasattr(self, "orchestrator") and self.orchestrator:
             try:
@@ -308,6 +313,10 @@ class BotGUI:
         except Exception:
             pass
         
+    def toggle_fullscreen(self, event=None):
+        current = self.master.attributes('-fullscreen')
+        self.master.attributes('-fullscreen', not current)
+
     def exit_fullscreen(self, event=None):
         self.master.attributes('-fullscreen', False)
         self.safe_exit()
@@ -474,7 +483,12 @@ class BotGUI:
                 print(f"[ARIS_DIAG 3] Time recording stops at {datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]} (elapsed: {rec_elapsed:.2f}s)", flush=True)
                 
                 if not audio_file: 
-                    self.set_state(BotStates.IDLE, "Heard nothing.")
+                    was_interrupted = self.interrupted.is_set()
+                    if was_interrupted:
+                        self.interrupted.clear()
+                        self.set_state(BotStates.IDLE, "Recording interrupted.")
+                    else:
+                        self.set_state(BotStates.IDLE, "Heard nothing.")
                     continue
                 
                 import wave
@@ -513,8 +527,9 @@ class BotGUI:
         print(f"[ARIS_DIAG 1] Wake-word detected at {datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]} (trigger: {trigger})", flush=True)
         return trigger
 
-    def record_voice_adaptive(self, filename="input.wav"):
-        return self.audio_agent.record_voice_adaptive(filename=filename)
+    def record_voice_adaptive(self, filename="input.wav", interrupt_check=None):
+        check = interrupt_check or self.interrupted.is_set
+        return self.audio_agent.record_voice_adaptive(filename=filename, interrupt_check=check)
 
     def record_voice_ptt(self, filename="input.wav"):
         return self.audio_agent.record_voice_ptt(self.recording_active, filename=filename)
@@ -558,7 +573,10 @@ class BotGUI:
         self.orchestrator.handle_request(
             text,
             img_path=img_path,
-            is_interrupted_func=self.interrupted.is_set
+            is_interrupted_func=self.interrupted.is_set,
+            session_id=DESKTOP_SESSION_ID,
+            client_id=DESKTOP_CLIENT_ID,
+            client_type=DESKTOP_CLIENT_TYPE,
         )
         print(f"[ARIS_DIAG 11] Waiting for Piper TTS playback to finish...", flush=True)
         self.wait_for_tts()
@@ -580,20 +598,6 @@ class BotGUI:
 
     def play_sound(self, file_path):
         self.sound_manager.play_sound(file_path)
-
-    def load_chat_history(self):
-        if os.path.exists(MEMORY_FILE):
-            try:
-                with open(MEMORY_FILE, "r") as f: return json.load(f)
-            except: pass
-        return [{"role": "system", "content": SYSTEM_PROMPT}]
-
-    def save_chat_history(self):
-        full = self.permanent_memory + self.session_memory
-        conv = full[1:]
-        if len(conv) > 10: conv = conv[-10:]
-        with open(MEMORY_FILE, "w") as f: 
-            json.dump([full[0]] + conv, f, indent=4)
 
 if __name__ == "__main__":
     print("==================================================", flush=True)

@@ -18,12 +18,16 @@ from typing import Any, Dict, List, Optional, Union
 from memory.memory_interface import (
     BaseMemoryStore,
     ConversationTurn,
+    DEFAULT_CLIENT_ID,
+    DEFAULT_SESSION_ID,
     MemoryEntry,
+    SensorEvent,
+    SessionRecord,
 )
 
 DEFAULT_DB_DIR = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_DB_PATH = DEFAULT_DB_DIR / "aris_memory.db"
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 
 class SQLiteMemoryStore(BaseMemoryStore):
@@ -118,6 +122,13 @@ class SQLiteMemoryStore(BaseMemoryStore):
                         (time.time(),),
                     )
 
+                if current_version < 2:
+                    self._apply_schema_v2(cursor)
+                    cursor.execute(
+                        "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (2, ?);",
+                        (time.time(),),
+                    )
+
     def _apply_schema_v1(self, cursor: sqlite3.Cursor) -> None:
         """Apply Version 1 schema: memories and conversations tables + indexes."""
         cursor.execute(
@@ -149,6 +160,76 @@ class SQLiteMemoryStore(BaseMemoryStore):
             """
         )
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_conversations_timestamp ON conversations(timestamp);")
+
+    def _apply_schema_v2(self, cursor: sqlite3.Cursor) -> None:
+        """Apply Version 2 schema: session isolation, session registry, and sensor events."""
+        cursor.execute("PRAGMA table_info(conversations);")
+        existing_cols = {row[1] for row in cursor.fetchall()}
+
+        if "session_id" not in existing_cols:
+            cursor.execute(
+                "ALTER TABLE conversations ADD COLUMN session_id TEXT NOT NULL DEFAULT 'legacy_default';"
+            )
+        if "client_id" not in existing_cols:
+            cursor.execute(
+                "ALTER TABLE conversations ADD COLUMN client_id TEXT NOT NULL DEFAULT 'legacy';"
+            )
+
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_session_id ON conversations(session_id, id);"
+        )
+
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                client_id TEXT NOT NULL,
+                client_type TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                last_active_at REAL NOT NULL,
+                metadata TEXT NOT NULL DEFAULT '{}'
+            );
+            """
+        )
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sessions_client_id ON sessions(client_id);")
+
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sensor_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id TEXT NOT NULL,
+                sensor_type TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                timestamp REAL NOT NULL,
+                acknowledged INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sensor_events_client_ts ON sensor_events(client_id, timestamp DESC);"
+        )
+
+        cursor.execute(
+            "SELECT COUNT(*) FROM conversations WHERE session_id = ?;",
+            (DEFAULT_SESSION_ID,),
+        )
+        legacy_count = cursor.fetchone()[0]
+        if legacy_count and legacy_count > 0:
+            now = time.time()
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO sessions (session_id, client_id, client_type, created_at, last_active_at, metadata)
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    DEFAULT_SESSION_ID,
+                    DEFAULT_CLIENT_ID,
+                    "legacy",
+                    now,
+                    now,
+                    json.dumps({"migrated_from_v1": True}),
+                ),
+            )
 
     # =========================================================================
     # LONG-TERM MEMORY METHODS
@@ -429,55 +510,68 @@ class SQLiteMemoryStore(BaseMemoryStore):
                 if turn.id is None:
                     cursor.execute(
                         """
-                        INSERT INTO conversations (user_message, assistant_message, timestamp, metadata)
-                        VALUES (?, ?, ?, ?);
+                        INSERT INTO conversations (user_message, assistant_message, timestamp, metadata, session_id, client_id)
+                        VALUES (?, ?, ?, ?, ?, ?);
                         """,
-                        (turn.user_message, turn.assistant_message, float(turn.timestamp), meta_str),
+                        (
+                            turn.user_message,
+                            turn.assistant_message,
+                            float(turn.timestamp),
+                            meta_str,
+                            turn.session_id,
+                            turn.client_id,
+                        ),
                     )
                     return int(cursor.lastrowid)
                 else:
                     cursor.execute(
                         """
-                        INSERT INTO conversations (id, user_message, assistant_message, timestamp, metadata)
-                        VALUES (?, ?, ?, ?, ?)
+                        INSERT INTO conversations (id, user_message, assistant_message, timestamp, metadata, session_id, client_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             user_message = excluded.user_message,
                             assistant_message = excluded.assistant_message,
                             timestamp = excluded.timestamp,
-                            metadata = excluded.metadata;
+                            metadata = excluded.metadata,
+                            session_id = excluded.session_id,
+                            client_id = excluded.client_id;
                         """,
-                        (turn.id, turn.user_message, turn.assistant_message, float(turn.timestamp), meta_str),
+                        (
+                            turn.id,
+                            turn.user_message,
+                            turn.assistant_message,
+                            float(turn.timestamp),
+                            meta_str,
+                            turn.session_id,
+                            turn.client_id,
+                        ),
                     )
                     return turn.id
 
-    def get_recent_conversation(self, limit: int = 10) -> List[ConversationTurn]:
-        """Retrieve up to limit most recent conversation turns in chronological order.
-
-        Args:
-            limit: Maximum number of recent turns to retrieve (default 10).
-                   If limit <= 0, returns an empty list.
-
-        Returns:
-            List[ConversationTurn]: Chronologically ordered list (oldest to newest
-            within the retrieved window).
-        """
+    def get_recent_conversation(
+        self,
+        limit: int = 10,
+        session_id: Optional[str] = None,
+    ) -> List[ConversationTurn]:
+        """Retrieve up to limit most recent conversation turns for a session in chronological order."""
         with self._lock:
             self._ensure_open()
             if limit <= 0:
                 return []
 
+            target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
             cursor = self._conn.cursor()
             cursor.execute(
                 """
-                SELECT id, user_message, assistant_message, timestamp, metadata
+                SELECT id, user_message, assistant_message, timestamp, metadata, session_id, client_id
                 FROM conversations
+                WHERE session_id = ?
                 ORDER BY id DESC
                 LIMIT ?;
                 """,
-                (limit,),
+                (target_session, limit),
             )
             rows = cursor.fetchall()
-            # Reverse descending rows to restore chronological order (oldest to newest)
             rows.reverse()
 
             results: List[ConversationTurn] = []
@@ -493,22 +587,206 @@ class SQLiteMemoryStore(BaseMemoryStore):
                         assistant_message=r[2],
                         timestamp=r[3],
                         metadata=meta,
+                        session_id=r[5] or DEFAULT_SESSION_ID,
+                        client_id=r[6] or DEFAULT_CLIENT_ID,
                     )
                 )
             return results
 
-    def clear_conversation(self) -> int:
-        """Clear all conversation history turns. Must NOT affect long-term memories.
+    def clear_conversation(self, session_id: Optional[str] = None) -> int:
+        """Clear conversation turns for the specified session without affecting others."""
+        with self._lock:
+            self._ensure_open()
+            target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
+            with self._conn:
+                cursor = self._conn.cursor()
+                cursor.execute("DELETE FROM conversations WHERE session_id = ?;", (target_session,))
+                return cursor.rowcount
 
-        Returns:
-            int: Number of conversation turns removed.
-        """
+    # =========================================================================
+    # SESSION REGISTRY & SENSOR EVENT METHODS
+    # =========================================================================
+
+    def register_session(
+        self,
+        session_id: str,
+        client_id: str,
+        client_type: str = "api_client",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> SessionRecord:
+        """Register a session or update last_active_at for an existing session."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("session_id cannot be empty.")
+        if not isinstance(client_id, str) or not client_id.strip():
+            raise ValueError("client_id cannot be empty.")
+        if not isinstance(client_type, str) or not client_type.strip():
+            raise ValueError("client_type cannot be empty.")
+
+        sid = session_id.strip()
+        cid = client_id.strip()
+        ctype = client_type.strip()
+        now = time.time()
+
         with self._lock:
             self._ensure_open()
             with self._conn:
                 cursor = self._conn.cursor()
-                cursor.execute("DELETE FROM conversations;")
-                return cursor.rowcount
+                cursor.execute(
+                    "SELECT session_id, client_id, client_type, created_at, last_active_at, metadata FROM sessions WHERE session_id = ?;",
+                    (sid,),
+                )
+                row = cursor.fetchone()
+                if row is not None:
+                    try:
+                        existing_meta = json.loads(row[5]) if row[5] else {}
+                    except Exception:
+                        existing_meta = {}
+                    if metadata:
+                        existing_meta.update(metadata)
+                    meta_str = json.dumps(existing_meta)
+                    cursor.execute(
+                        "UPDATE sessions SET last_active_at = ?, metadata = ? WHERE session_id = ?;",
+                        (now, meta_str, sid),
+                    )
+                    return SessionRecord(
+                        session_id=row[0],
+                        client_id=row[1],
+                        client_type=row[2],
+                        created_at=row[3],
+                        last_active_at=now,
+                        metadata=existing_meta,
+                    )
+
+                meta_dict = dict(metadata) if metadata else {}
+                cursor.execute(
+                    """
+                    INSERT INTO sessions (session_id, client_id, client_type, created_at, last_active_at, metadata)
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    (sid, cid, ctype, now, now, json.dumps(meta_dict)),
+                )
+                return SessionRecord(
+                    session_id=sid,
+                    client_id=cid,
+                    client_type=ctype,
+                    created_at=now,
+                    last_active_at=now,
+                    metadata=meta_dict,
+                )
+
+    def get_session(self, session_id: str) -> Optional[SessionRecord]:
+        """Look up a registered session by session_id."""
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+        with self._lock:
+            self._ensure_open()
+            cursor = self._conn.cursor()
+            cursor.execute(
+                "SELECT session_id, client_id, client_type, created_at, last_active_at, metadata FROM sessions WHERE session_id = ?;",
+                (session_id.strip(),),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            try:
+                meta = json.loads(row[5]) if row[5] else {}
+            except Exception:
+                meta = {}
+            return SessionRecord(
+                session_id=row[0],
+                client_id=row[1],
+                client_type=row[2],
+                created_at=row[3],
+                last_active_at=row[4],
+                metadata=meta,
+            )
+
+    def save_sensor_event(self, event: SensorEvent) -> int:
+        """Persist an IoT/hardware sensor event isolated from conversations."""
+        if not isinstance(event, SensorEvent):
+            raise TypeError(f"Expected SensorEvent instance, got {type(event).__name__}")
+        with self._lock:
+            self._ensure_open()
+            payload_str = json.dumps(event.payload) if event.payload else "{}"
+            with self._conn:
+                cursor = self._conn.cursor()
+                cursor.execute(
+                    """
+                    INSERT INTO sensor_events (client_id, sensor_type, payload, timestamp, acknowledged)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (
+                        event.client_id,
+                        event.sensor_type,
+                        payload_str,
+                        float(event.timestamp),
+                        1 if event.acknowledged else 0,
+                    ),
+                )
+                return int(cursor.lastrowid)
+
+    def get_sensor_events(
+        self,
+        client_id: Optional[str] = None,
+        limit: int = 50,
+        unacknowledged_only: bool = False,
+    ) -> List[SensorEvent]:
+        """Retrieve sensor events ordered newest-first."""
+        with self._lock:
+            self._ensure_open()
+            if limit <= 0:
+                return []
+            clauses = []
+            params: List[Any] = []
+            if client_id is not None:
+                clauses.append("client_id = ?")
+                params.append(client_id.strip())
+            if unacknowledged_only:
+                clauses.append("acknowledged = 0")
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            cursor = self._conn.cursor()
+            cursor.execute(
+                f"""
+                SELECT id, client_id, sensor_type, payload, timestamp, acknowledged
+                FROM sensor_events
+                {where_sql}
+                ORDER BY timestamp DESC, id DESC
+                LIMIT ?;
+                """,
+                tuple(params),
+            )
+            results: List[SensorEvent] = []
+            for r in cursor.fetchall():
+                try:
+                    payload = json.loads(r[3]) if r[3] else {}
+                except Exception:
+                    payload = {}
+                results.append(
+                    SensorEvent(
+                        id=r[0],
+                        client_id=r[1],
+                        sensor_type=r[2],
+                        payload=payload,
+                        timestamp=r[4],
+                        acknowledged=bool(r[5]),
+                    )
+                )
+            return results
+
+    def acknowledge_sensor_event(self, event_id: int) -> bool:
+        """Mark a persisted sensor event as acknowledged."""
+        if not isinstance(event_id, int) or event_id <= 0:
+            return False
+        with self._lock:
+            self._ensure_open()
+            with self._conn:
+                cursor = self._conn.cursor()
+                cursor.execute(
+                    "UPDATE sensor_events SET acknowledged = 1 WHERE id = ?;",
+                    (event_id,),
+                )
+                return cursor.rowcount > 0
 
     # =========================================================================
     # RESOURCE MANAGEMENT

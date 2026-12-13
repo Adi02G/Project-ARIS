@@ -10,7 +10,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from memory.memory_interface import MemoryEntry
 from memory.memory_manager import MemoryManager
@@ -121,15 +121,12 @@ class FactExtractor:
     # DETERMINISTIC EXTRACTION
     # =========================================================================
 
-    def extract_candidates_deterministic(self, text: str) -> List[FactCandidate]:
-        """Extract fact candidates using deterministic linguistic patterns.
-        
-        Evaluates only high-confidence declarative user statements with first-person attribution.
-        """
-        if not text or not text.strip():
+    def _extract_single_sentence(self, sentence: str, source_text: str) -> List[FactCandidate]:
+        """Extract fact candidates from a single candidate sentence or clause."""
+        if not sentence or not sentence.strip():
             return []
 
-        clean_text = text.strip()
+        clean_text = sentence.strip()
         lower = clean_text.lower()
 
         # 1. Negative Guards: Questions, Speculation, Ephemeral states, Third-party, Secrets
@@ -153,14 +150,14 @@ class FactExtractor:
         # Strip optional conversational filler prefixes ("By the way,", "Actually,", "You know,", "Also,")
         trimmed = re.sub(r"^(?:by\s+the\s+way|actually|you\s+know|also|well|to\s+be\s+honest)[,\s]+", "", clean_text, flags=re.IGNORECASE).strip()
         # Strip trailing conversational particles ("now", "too", "as well")
-        trimmed_no_trailing = re.sub(r"\s+(?:now|too|as\s+well)[.!]?$", "", trimmed, flags=re.IGNORECASE).strip()
+        trimmed_no_trailing = re.sub(r"\s+(?:now|too|as\s+well)[.!?]*$", "", trimmed, flags=re.IGNORECASE).strip()
 
         # --- A. PROFILE EXTRACTION ---
 
         # Name: "My name is X", "I am called X"
-        m = re.match(r"^my\s+name\s+is\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^my\s+name\s+is\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!?]*$", trimmed, re.IGNORECASE)
         if not m:
-            m = re.match(r"^(?:i\s+am|i'm)\s+called\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!]?$", trimmed, re.IGNORECASE)
+            m = re.match(r"^(?:i\s+am|i'm)\s+called\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -169,13 +166,13 @@ class FactExtractor:
                     key="name",
                     value=val,
                     confidence=0.96,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="Explicit user name declaration",
                 )
             )
 
         # City: "I live in X", "My hometown is X", "I am based in X"
-        m = re.match(r"^(?:i\s+live\s+in|my\s+hometown\s+is|i\s+am\s+based\s+in|i'm\s+based\s+in)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^(?:i\s+live\s+in|my\s+hometown\s+is|i\s+am\s+based\s+in|i'm\s+based\s+in)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             # If country name, route to country; otherwise city
@@ -187,13 +184,13 @@ class FactExtractor:
                     key=key,
                     value=val,
                     confidence=0.95,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason=f"User location declaration ({key})",
                 )
             )
 
         # Country: "I am from X"
-        m = re.match(r"^(?:i\s+am|i'm)\s+from\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^(?:i\s+am|i'm)\s+from\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             known_countries = {"india", "germany", "france", "canada", "japan", "australia", "usa", "united states", "uk"}
@@ -204,15 +201,15 @@ class FactExtractor:
                     key=key,
                     value=val,
                     confidence=0.94,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason=f"User origin declaration ({key})",
                 )
             )
 
         # Occupation: "I work as a X", "My job is X", "I am a X"
-        m = re.match(r"^(?:i\s+work\s+as|my\s+job\s+is)\s+(?:a|an)?\s*([A-Za-z\s]+)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^(?:i\s+work\s+as|my\s+job\s+is)\s+(?:a|an)?\s*([A-Za-z\s]+)[.!?]*$", trimmed, re.IGNORECASE)
         if not m:
-            m = re.match(r"^(?:i\s+am|i'm)\s+(?:a|an)\s+(software\s+engineer|data\s+scientist|doctor|teacher|designer|student|developer|researcher|engineer)[.!]?$", trimmed, re.IGNORECASE)
+            m = re.match(r"^(?:i\s+am|i'm)\s+(?:a|an)\s+(software\s+engineer|data\s+scientist|doctor|teacher|designer|student|developer|researcher|engineer)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -221,13 +218,13 @@ class FactExtractor:
                     key="occupation",
                     value=val,
                     confidence=0.92,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User occupation declaration",
                 )
             )
 
         # College: "I study at X", "My college is X"
-        m = re.match(r"^(?:i\s+study\s+at|my\s+college\s+is|my\s+university\s+is)\s+([A-Za-z\s]+)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^(?:i\s+study\s+at|my\s+college\s+is|my\s+university\s+is)\s+([A-Za-z\s]+)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -236,13 +233,13 @@ class FactExtractor:
                     key="college",
                     value=val,
                     confidence=0.92,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User college declaration",
                 )
             )
 
         # Degree: "My major is X", "I am pursuing a degree in X"
-        m = re.match(r"^(?:my\s+major\s+is|i\s+major\s+in|my\s+degree\s+is\s+in)\s+([A-Za-z\s]+)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^(?:my\s+major\s+is|i\s+major\s+in|my\s+degree\s+is\s+in)\s+([A-Za-z\s]+)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -251,7 +248,7 @@ class FactExtractor:
                     key="degree",
                     value=val,
                     confidence=0.90,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User degree/major declaration",
                 )
             )
@@ -259,7 +256,7 @@ class FactExtractor:
         # --- B. PREFERENCE EXTRACTION ---
 
         # Favorite Color: "My favorite color is X" (supports trailing "now")
-        m = re.match(r"^my\s+favou?rite\s+color\s+is\s+([A-Za-z]+)[.!]?$", trimmed_no_trailing, re.IGNORECASE)
+        m = re.match(r"^my\s+favou?rite\s+color\s+is\s+([A-Za-z]+)[.!?]*$", trimmed_no_trailing, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -268,13 +265,13 @@ class FactExtractor:
                     key="favorite_color",
                     value=val,
                     confidence=0.95,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User favorite color declaration",
                 )
             )
 
         # Favorite Food: "My favorite food is X", "My favorite dish is X"
-        m = re.match(r"^my\s+favou?rite\s+(?:food|dish|cuisine)\s+is\s+([A-Za-z\s]+)[.!]?$", trimmed_no_trailing, re.IGNORECASE)
+        m = re.match(r"^my\s+favou?rite\s+(?:food|dish|cuisine)\s+is\s+([A-Za-z\s]+)[.!?]*$", trimmed_no_trailing, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -283,14 +280,14 @@ class FactExtractor:
                     key="favorite_food",
                     value=val,
                     confidence=0.94,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User favorite food declaration",
                 )
             )
 
         # Favorite Music / Genre:
         # "My favorite genre is rock", "My favorite music is rock"
-        m = re.match(r"^my\s+favou?rite\s+(music\s+genre|genre|music)\s+is\s+([A-Za-z\s]+)[.!]?$", trimmed_no_trailing, re.IGNORECASE)
+        m = re.match(r"^my\s+favou?rite\s+(music\s+genre|genre|music)\s+is\s+([A-Za-z\s]+)[.!?]*$", trimmed_no_trailing, re.IGNORECASE)
         if m:
             item_type = m.group(1).strip().lower()
             val = m.group(2).strip()
@@ -301,13 +298,13 @@ class FactExtractor:
                     key=target_key,
                     value=val,
                     confidence=0.95,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason=f"User favorite {target_key} declaration",
                 )
             )
 
         # "I really like rock music", "I love rock music", "I like rock music"
-        m = re.match(r"^(?:i|I)\s+(?:really\s+like|love|like|prefer)\s+([A-Za-z\s]+)\s+music[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^(?:i|I)\s+(?:really\s+like|love|like|prefer)\s+([A-Za-z\s]+)\s+music[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -316,13 +313,13 @@ class FactExtractor:
                     key="favorite_genre",
                     value=val,
                     confidence=0.91,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User music preference declaration",
                 )
             )
 
         # Preferred language: "My native language is X", "My preferred language is X"
-        m = re.match(r"^my\s+(?:preferred|native)\s+language\s+is\s+([A-Za-z]+)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^my\s+(?:preferred|native)\s+language\s+is\s+([A-Za-z]+)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -331,7 +328,7 @@ class FactExtractor:
                     key="preferred_language",
                     value=val,
                     confidence=0.93,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User preferred language declaration",
                 )
             )
@@ -339,7 +336,7 @@ class FactExtractor:
         # --- C. FACT EXTRACTION ---
 
         # Pet: "My pet is a dog", "My pet is a cat"
-        m = re.match(r"^my\s+pet\s+is\s+(?:a|an)?\s*([A-Za-z\s]+)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^my\s+pet\s+is\s+(?:a|an)?\s*([A-Za-z\s]+)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -348,13 +345,13 @@ class FactExtractor:
                     key="pet",
                     value=val,
                     confidence=0.90,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User pet declaration",
                 )
             )
 
         # Car: "My car is a Honda", "I drive a Tesla"
-        m = re.match(r"^(?:my\s+car\s+is\s+(?:a|an)?|i\s+drive\s+(?:a|an)?)\s*([A-Za-z0-9\s]+)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^(?:my\s+car\s+is\s+(?:a|an)?|i\s+drive\s+(?:a|an)?)\s*([A-Za-z0-9\s]+)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -363,13 +360,13 @@ class FactExtractor:
                     key="car",
                     value=val,
                     confidence=0.88,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User car declaration",
                 )
             )
 
         # Birthday: "My birthday is on August 15", "My birthday is July 4"
-        m = re.match(r"^my\s+birthday\s+is\s+(?:on\s+)?([A-Za-z0-9\s]+)[.!]?$", trimmed, re.IGNORECASE)
+        m = re.match(r"^my\s+birthday\s+is\s+(?:on\s+)?([A-Za-z0-9\s]+)[.!?]*$", trimmed, re.IGNORECASE)
         if m:
             val = m.group(1).strip()
             candidates.append(
@@ -378,12 +375,64 @@ class FactExtractor:
                     key="birthday",
                     value=val,
                     confidence=0.93,
-                    source_text=clean_text,
+                    source_text=source_text,
                     reason="User birthday declaration",
                 )
             )
 
         return candidates
+
+    def extract_candidates_deterministic(self, text: str) -> List[FactCandidate]:
+        """Extract fact candidates using deterministic linguistic patterns.
+        
+        Evaluates declarative user statements with first-person attribution,
+        resilient to punctuation variations and repeated sentences/clauses.
+        """
+        if not text or not text.strip():
+            return []
+
+        clean_text = text.strip()
+
+        # 1. Fast path: evaluate whole text as a single declarative statement
+        direct_candidates = self._extract_single_sentence(clean_text, source_text=clean_text)
+        if direct_candidates:
+            return direct_candidates
+
+        # 2. Resilience to repeated phrases/words (e.g., STT duplication like
+        # "My favorite color is blue my favorite color is blue" or
+        # "My favorite color is blue. My favorite color is blue.")
+        candidates: List[FactCandidate] = []
+
+        # Try collapsing exact consecutive phrase repetition if present
+        # Matches repeated phrases of 4 to 60 characters separated by whitespace/punctuation
+        collapsed = re.sub(r"\b(.{4,60}?)(?:[\s,.;!?]+)\1\b", r"\1", clean_text, flags=re.IGNORECASE).strip()
+        if collapsed != clean_text:
+            collapsed_candidates = self._extract_single_sentence(collapsed, source_text=clean_text)
+            if collapsed_candidates:
+                candidates.extend(collapsed_candidates)
+
+        # 3. Resilience to multiple sentences / clauses separated by sentence-ending
+        # punctuation (. ! ? ; \n) or comma-separated first-person clauses
+        if not candidates:
+            segments = [
+                s.strip()
+                for s in re.split(r"[.!?;\n]+|,\s*(?=(?:my|i|i'm)\b)", clean_text, flags=re.IGNORECASE)
+                if s.strip()
+            ]
+            for segment in segments:
+                candidates.extend(self._extract_single_sentence(segment, source_text=clean_text))
+
+        if not candidates:
+            return []
+
+        # Deduplicate candidates by (category, key, value.lower()), keeping highest confidence
+        deduped: Dict[Tuple[str, str, str], FactCandidate] = {}
+        for c in candidates:
+            dedup_key = (c.category, c.key, c.value.lower())
+            if dedup_key not in deduped or c.confidence > deduped[dedup_key].confidence:
+                deduped[dedup_key] = c
+
+        return list(deduped.values())
 
     # =========================================================================
     # OPTIONAL LOCAL LLM EXTRACTION

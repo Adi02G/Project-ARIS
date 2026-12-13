@@ -8,6 +8,9 @@ Encapsulates:
 5. Wake-word detection (openwakeword)
 """
 
+import io
+import json
+import math
 import os
 import re
 import shutil
@@ -16,11 +19,18 @@ import sys
 import threading
 import time
 import wave
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 import numpy as np
 import scipy.signal
 import sounddevice as sd
+
+DEFAULT_WHISPER_INITIAL_PROMPT: str = (
+    "ARIS assistant in Karnataka, Bengaluru, India. "
+    "Topics: Chief Minister, North Dakota, biology, API."
+)
+DEFAULT_WHISPER_VAD_THRESHOLD: float = 0.70
+_UNSET_PROMPT = object()
 
 
 class AudioAgent:
@@ -34,6 +44,9 @@ class AudioAgent:
         input_device=None,
         input_sample_rate: Optional[int] = None,
         sound_manager=None,
+        initial_prompt: Any = _UNSET_PROMPT,
+        vad_threshold: Optional[float] = None,
+        audio_output_lock: Optional[threading.Lock] = None,
     ):
         self.voice_model = voice_model
         self.wake_word_model_path = wake_word_model
@@ -43,6 +56,18 @@ class AudioAgent:
         self.input_sample_rate = input_sample_rate
         self.sound_manager = sound_manager
 
+        # Audio output serialization lock (shared with SoundManager to prevent concurrent PortAudio device collisions)
+        if audio_output_lock is not None:
+            self.audio_output_lock = audio_output_lock
+        elif self.sound_manager and hasattr(self.sound_manager, "audio_lock"):
+            self.audio_output_lock = self.sound_manager.audio_lock
+        else:
+            try:
+                from core.state_manager import AUDIO_OUTPUT_LOCK
+                self.audio_output_lock = AUDIO_OUTPUT_LOCK
+            except Exception:
+                self.audio_output_lock = threading.Lock()
+
         # TTS state
         self.current_audio_process: Optional[subprocess.Popen] = None
         self.tts_queue: List[str] = []
@@ -51,6 +76,7 @@ class AudioAgent:
         self.tts_thread: Optional[threading.Thread] = None
         self.tts_running = threading.Event()
         self.current_volume: int = 0
+        self._last_tts_progress_time: float = 0.0
 
         # Interrupt flag callable
         self._external_interrupt_check: Optional[Callable[[], bool]] = None
@@ -58,8 +84,83 @@ class AudioAgent:
         # STT model cache
         self._whisper_model = None
 
+        # STT Initial Prompt Configuration
+        # Precedence:
+        # 1. Explicit constructor argument (if passed). Explicit initial_prompt=None disables hinting.
+        # 2. Environment variable ARIS_WHISPER_INITIAL_PROMPT (if set). Disable values ('none', '0') map to None.
+        # 3. DEFAULT_WHISPER_INITIAL_PROMPT (if omitted and env var is unset).
+        # Note: Setting the environment variable after AudioAgent initialization does not dynamically reload;
+        # the configuration is resolved at initialization time.
+        if initial_prompt is not _UNSET_PROMPT:
+            self.initial_prompt = self._normalize_initial_prompt(initial_prompt)
+        else:
+            env_val = os.getenv("ARIS_WHISPER_INITIAL_PROMPT")
+            if env_val is not None:
+                self.initial_prompt = self._normalize_initial_prompt(env_val)
+            else:
+                self.initial_prompt = DEFAULT_WHISPER_INITIAL_PROMPT
+
+        # STT VAD Threshold Configuration (Candidate: 0.70)
+        # Precedence:
+        # 1. Explicit constructor argument vad_threshold (if supplied).
+        # 2. Environment variable ARIS_WHISPER_VAD_THRESHOLD (if set).
+        # 3. DEFAULT_WHISPER_VAD_THRESHOLD (0.70).
+        # Fail-fast validation: Only finite numeric values strictly in (0.0, 1.0) are accepted.
+        # Malformed strings, NaN, infinity, and out-of-range values raise ValueError.
+        if vad_threshold is not None:
+            self.vad_threshold = self._validate_vad_threshold(
+                vad_threshold, source="constructor argument 'vad_threshold'"
+            )
+        else:
+            env_vad = os.getenv("ARIS_WHISPER_VAD_THRESHOLD")
+            if env_vad is not None:
+                self.vad_threshold = self._validate_vad_threshold(
+                    env_vad.strip(), source="environment variable 'ARIS_WHISPER_VAD_THRESHOLD'"
+                )
+            else:
+                self.vad_threshold = DEFAULT_WHISPER_VAD_THRESHOLD
+
         # Wake word model
         self.oww_model = None
+
+    @staticmethod
+    def _validate_vad_threshold(val: Any, source: str = "vad_threshold") -> float:
+        """Validate and return a VAD threshold value.
+
+        Must be a finite numeric value strictly greater than 0.0 and strictly less than 1.0.
+        Raises ValueError with an actionable message if invalid.
+        """
+        try:
+            parsed = float(val)
+        except (ValueError, TypeError) as e:
+            raise ValueError(
+                f"Invalid VAD threshold from {source}: {val!r}. "
+                f"Expected a finite numeric value strictly between 0.0 and 1.0."
+            ) from e
+
+        if math.isnan(parsed) or math.isinf(parsed):
+            raise ValueError(
+                f"Invalid VAD threshold from {source}: {val!r}. "
+                f"Threshold cannot be NaN or infinity; must be finite."
+            )
+
+        if not (0.0 < parsed < 1.0):
+            raise ValueError(
+                f"Invalid VAD threshold from {source}: {parsed}. "
+                f"Threshold must be strictly greater than 0.0 and strictly less than 1.0 (exclusive)."
+            )
+
+        return parsed
+
+    @staticmethod
+    def _normalize_initial_prompt(val: Optional[str]) -> Optional[str]:
+        """Normalize an initial_prompt value, mapping disable strings ('none', '0', empty) to None."""
+        if val is None:
+            return None
+        trimmed = str(val).strip()
+        if trimmed.lower() in ("none", "0", ""):
+            return None
+        return trimmed
 
     # =========================================================================
     # DEVICE RESOLUTION HELPERS
@@ -126,6 +227,19 @@ class AudioAgent:
     # =========================================================================
 
     @staticmethod
+    def get_voice_model_sample_rate(voice_model: str, default_rate: int = 22050) -> int:
+        """Read native sample rate from the Piper voice model config JSON if available."""
+        json_path = f"{voice_model}.json"
+        if os.path.exists(json_path):
+            try:
+                with open(json_path, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                    return int(cfg.get("audio", {}).get("sample_rate", default_rate))
+            except Exception:
+                pass
+        return default_rate
+
+    @staticmethod
     def _find_piper_binary() -> str:
         """Locate the Piper TTS binary across platforms."""
         candidates = ["./piper/piper", "./piper/piper.exe", "piper"]
@@ -136,6 +250,31 @@ class AudioAgent:
             if found:
                 return found
         return "piper"
+
+    @staticmethod
+    def _reap_process(proc: Optional[subprocess.Popen], timeout: float = 0.5):
+        """Bounded termination and reaping of a subprocess without dangling handles."""
+        if not proc:
+            return
+        try:
+            if proc.stdout:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    print("[AUDIO_AGENT WARNING] Piper subprocess did not terminate; escalating to kill...", flush=True)
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=timeout)
+                    except Exception as e:
+                        print(f"[AUDIO_AGENT ERROR] Could not reap killed Piper subprocess: {e}", flush=True)
+        except Exception as e:
+            print(f"[AUDIO_AGENT ERROR] Subprocess termination error: {e}", flush=True)
 
     def speak(
         self,
@@ -148,99 +287,125 @@ class AudioAgent:
         if not clean.strip():
             return False
 
-        print(f"[AUDIO_AGENT] Piper speaking: '{clean}'", flush=True)
-        piper_bin = self._find_piper_binary()
+        if self.sound_manager and hasattr(self.sound_manager, "stop_thinking_sound_loop"):
+            self.sound_manager.stop_thinking_sound_loop()
 
-        try:
-            self.current_audio_process = subprocess.Popen(
-                [piper_bin, "--model", self.voice_model, "--output-raw"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
-
-            if self.current_audio_process.stdin:
-                self.current_audio_process.stdin.write(clean.encode() + b"\n")
-                self.current_audio_process.stdin.close()
+        with self.audio_output_lock:
+            print(f"[AUDIO_AGENT] Piper speaking: '{clean}'", flush=True)
+            piper_bin = self._find_piper_binary()
 
             try:
-                device_info = sd.query_devices(kind="output")
-                native_rate = int(device_info["default_samplerate"])
-            except Exception:
-                native_rate = 48000
+                self.current_audio_process = subprocess.Popen(
+                    [piper_bin, "--model", self.voice_model, "--output-raw"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
 
-            PIPER_RATE = 22050
-            use_native_rate = False
+                if self.current_audio_process.stdin:
+                    self.current_audio_process.stdin.write(clean.encode() + b"\n")
+                    self.current_audio_process.stdin.close()
 
-            try:
-                sd.check_output_settings(device=None, samplerate=PIPER_RATE)
-            except Exception:
-                use_native_rate = True
-
-            target_rate = native_rate if use_native_rate else PIPER_RATE
-
-            with sd.RawOutputStream(
-                samplerate=target_rate,
-                channels=1,
-                dtype="int16",
-                device=None,
-                latency="low",
-                blocksize=2048,
-            ) as stream:
-                while True:
-                    if interrupt_check and interrupt_check():
-                        print("[AUDIO_AGENT] Speech playback interrupted.", flush=True)
-                        break
-
-                    if self._external_interrupt_check and self._external_interrupt_check():
-                        print("[AUDIO_AGENT] External interrupt triggered.", flush=True)
-                        break
-
-                    if not self.current_audio_process or not self.current_audio_process.stdout:
-                        break
-
-                    data = self.current_audio_process.stdout.read(4096)
-                    if not data:
-                        break
-
-                    audio_chunk = np.frombuffer(data, dtype=np.int16)
-                    if len(audio_chunk) > 0:
-                        vol = int(np.max(np.abs(audio_chunk)))
-                        self.current_volume = vol
-                        if volume_callback:
-                            volume_callback(vol)
-
-                        if use_native_rate:
-                            num_samples = int(len(audio_chunk) * (native_rate / PIPER_RATE))
-                            audio_chunk = scipy.signal.resample(audio_chunk, num_samples).astype(np.int16)
-
-                        stream.write(audio_chunk.tobytes())
-                    else:
-                        self.current_volume = 0
-                        if volume_callback:
-                            volume_callback(0)
-
-                time.sleep(0.3)
-
-            return True
-
-        except Exception as e:
-            print(f"[AUDIO_AGENT ERROR] TTS playback failed: {e}", flush=True)
-            return False
-
-        finally:
-            self.current_volume = 0
-            if volume_callback:
-                volume_callback(0)
-            if self.current_audio_process:
                 try:
-                    if self.current_audio_process.stdout:
-                        self.current_audio_process.stdout.close()
-                    if self.current_audio_process.poll() is None:
-                        self.current_audio_process.terminate()
+                    device_info = sd.query_devices(kind="output")
+                    native_rate = int(device_info["default_samplerate"])
                 except Exception:
-                    pass
+                    native_rate = 48000
+
+                PIPER_RATE = 22050
+                use_native_rate = False
+
+                try:
+                    sd.check_output_settings(device=None, samplerate=PIPER_RATE)
+                except Exception:
+                    use_native_rate = True
+
+                target_rate = native_rate if use_native_rate else PIPER_RATE
+
+                with sd.RawOutputStream(
+                    samplerate=target_rate,
+                    channels=1,
+                    dtype="int16",
+                    device=None,
+                    latency="low",
+                    blocksize=2048,
+                ) as stream:
+                    while True:
+                        if interrupt_check and interrupt_check():
+                            print("[AUDIO_AGENT] Speech playback interrupted.", flush=True)
+                            break
+
+                        if self._external_interrupt_check and self._external_interrupt_check():
+                            print("[AUDIO_AGENT] External interrupt triggered.", flush=True)
+                            break
+
+                        if not self.current_audio_process or not self.current_audio_process.stdout:
+                            break
+
+                        data = self.current_audio_process.stdout.read(4096)
+                        if not data:
+                            break
+
+                        audio_chunk = np.frombuffer(data, dtype=np.int16)
+                        if len(audio_chunk) > 0:
+                            vol = int(np.max(np.abs(audio_chunk)))
+                            self.current_volume = vol
+                            if volume_callback:
+                                volume_callback(vol)
+
+                            if use_native_rate:
+                                num_samples = int(len(audio_chunk) * (native_rate / PIPER_RATE))
+                                audio_chunk = scipy.signal.resample(audio_chunk, num_samples).astype(np.int16)
+
+                            stream.write(audio_chunk.tobytes())
+                            with self.tts_queue_lock:
+                                self._last_tts_progress_time = time.monotonic()
+                        else:
+                            self.current_volume = 0
+                            if volume_callback:
+                                volume_callback(0)
+
+                    time.sleep(0.3)
+
+                return True
+
+            except Exception as e:
+                print(f"[AUDIO_AGENT ERROR] TTS playback failed: {e}", flush=True)
+                return False
+
+            finally:
+                self.current_volume = 0
+                if volume_callback:
+                    volume_callback(0)
+                proc = self.current_audio_process
                 self.current_audio_process = None
+                if proc:
+                    self._reap_process(proc)
+
+    def synthesize_wav(
+        self,
+        text: str,
+        output_path: Optional[str] = None,
+        timeout: float = 15.0,
+    ) -> bytes:
+        """Synthesize text into WAV bytes headlessly using this AudioAgent's voice model.
+
+        Does not open sounddevice, query PortAudio devices, or touch physical speakers.
+
+        Args:
+            text: Input text string to synthesize.
+            output_path: Optional file path to write the generated WAV bytes to.
+            timeout: Subprocess execution timeout in seconds.
+
+        Returns:
+            bytes: Valid WAV file bytes on success, or b"" if input is empty or synthesis fails.
+        """
+        return synthesize_wav(
+            text=text,
+            voice_model=self.voice_model,
+            output_path=output_path,
+            timeout=timeout,
+        )
 
     # =========================================================================
     def is_tts_busy(self) -> bool:
@@ -251,7 +416,10 @@ class AudioAgent:
     def enqueue_tts(self, text: str):
         """Add text sentence to the background speech queue."""
         with self.tts_queue_lock:
+            was_idle = not self.tts_queue and not self.tts_active.is_set()
             self.tts_queue.append(text)
+            if was_idle or self._last_tts_progress_time == 0.0:
+                self._last_tts_progress_time = time.monotonic()
 
     def start_tts_worker(self, interrupt_check: Optional[Callable[[], bool]] = None):
         """Start the background TTS consumer thread."""
@@ -270,32 +438,42 @@ class AudioAgent:
         with self.tts_queue_lock:
             self.tts_queue.clear()
             self.tts_active.clear()
-        if self.current_audio_process:
-            try:
-                self.current_audio_process.terminate()
-            except Exception:
-                pass
-            self.current_audio_process = None
+            self._last_tts_progress_time = 0.0
+        proc = self.current_audio_process
+        self.current_audio_process = None
+        if proc:
+            self._reap_process(proc)
 
     def wait_for_tts(self, stall_timeout: float = 10.0, interrupt_check: Optional[Callable[[], bool]] = None):
         """Block until all queued TTS speech has completed playing.
-        Does not time out while speech is actively progressing."""
-        last_progress = time.time()
+        Times out if genuine playback progress stalls for longer than stall_timeout."""
+        with self.tts_queue_lock:
+            if not self.tts_queue and not self.tts_active.is_set():
+                return
+            if self._last_tts_progress_time == 0.0:
+                self._last_tts_progress_time = time.monotonic()
+
         while True:
             if interrupt_check and interrupt_check():
                 break
 
             with self.tts_queue_lock:
                 busy = bool(self.tts_queue) or self.tts_active.is_set()
+                last_progress = self._last_tts_progress_time
+                if busy and last_progress == 0.0:
+                    last_progress = self._last_tts_progress_time = time.monotonic()
 
             if not busy:
                 break
 
-            # If TTS is actively speaking, refresh progress timer
-            if self.tts_active.is_set():
-                last_progress = time.time()
-            elif time.time() - last_progress > stall_timeout:
-                print("[AUDIO_AGENT WARNING] TTS wait stalled (inactivity timeout).", flush=True)
+            # Genuine progress check: elapsed time since last audio chunk was written or sentence was popped
+            elapsed_since_progress = time.monotonic() - last_progress
+            if elapsed_since_progress > stall_timeout:
+                print(
+                    f"[AUDIO_AGENT WARNING] TTS wait stalled (inactivity timeout {stall_timeout}s). Recovering...",
+                    flush=True,
+                )
+                self.interrupt_tts()
                 break
 
             time.sleep(0.05)
@@ -308,14 +486,17 @@ class AudioAgent:
                 if self.tts_queue:
                     text = self.tts_queue.pop(0)
                     self.tts_active.set()
+                    self._last_tts_progress_time = time.monotonic()
                 else:
                     self.tts_active.clear()
+                    self._last_tts_progress_time = 0.0
 
             if text:
                 self.speak(text, interrupt_check=self._external_interrupt_check)
                 with self.tts_queue_lock:
                     if not self.tts_queue:
                         self.tts_active.clear()
+                        self._last_tts_progress_time = 0.0
             else:
                 time.sleep(0.02)
 
@@ -330,11 +511,13 @@ class AudioAgent:
         silence_duration: float = 1.8,
         pre_speech_timeout: float = 6.0,
         max_record_time: float = 45.0,
+        interrupt_check: Optional[Callable[[], bool]] = None,
     ) -> Optional[str]:
         """Record audio adaptively with ambient noise calibration and two-stage speech/silence detection.
 
         Allows the user up to pre_speech_timeout seconds to begin speaking, accommodates natural
-        inter-clause pauses, and halts recording after trailing silence or max_record_time.
+        inter-clause pauses, and halts recording after trailing silence, max_record_time, or
+        early cancellation via interrupt_check.
         """
         print("[AUDIO_AGENT] Recording (Adaptive)...", flush=True)
         time.sleep(0.3)
@@ -359,9 +542,23 @@ class AudioAgent:
         dynamic_speech_thresh = 0.0020
         dynamic_silence_thresh = 0.0012
 
+        active_interrupt_check = interrupt_check or self._external_interrupt_check
+
+        def is_interrupted() -> bool:
+            if active_interrupt_check:
+                try:
+                    return bool(active_interrupt_check())
+                except Exception:
+                    return False
+            return False
+
         def callback(indata, frames, time_info, status):
             nonlocal recorded_chunks, has_spoken, speech_chunks, silent_chunks, recording_done
             nonlocal dynamic_speech_thresh, dynamic_silence_thresh
+
+            if is_interrupted():
+                recording_done = True
+                return
 
             chunk = indata.copy()
             buffer.append(chunk)
@@ -397,6 +594,8 @@ class AudioAgent:
                     if silent_chunks >= trailing_silence_chunks and speech_chunks >= min_speech_chunks:
                         recording_done = True
 
+        stream = None
+        interrupted = False
         try:
             try:
                 sd.stop()
@@ -404,17 +603,36 @@ class AudioAgent:
                 pass
             time.sleep(0.1)
 
-            with sd.InputStream(
+            stream = sd.InputStream(
                 samplerate=samplerate,
                 channels=1,
                 callback=callback,
                 device=self.input_device,
                 blocksize=chunk_size,
-            ):
+            )
+            with stream:
                 while not recording_done and recorded_chunks < max_chunks:
+                    if is_interrupted():
+                        interrupted = True
+                        recording_done = True
+                        break
                     sd.sleep(int(chunk_duration * 1000))
         except Exception as e:
             print(f"[AUDIO_AGENT ERROR] Adaptive Recording Failed: {e}", flush=True)
+            return None
+        finally:
+            if stream is not None:
+                try:
+                    stream.stop()
+                except Exception:
+                    pass
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+        if interrupted or is_interrupted():
+            print("[AUDIO_AGENT] Adaptive recording cancelled by interrupt.", flush=True)
             return None
 
         return self.save_audio_buffer(buffer, filename, samplerate)
@@ -528,10 +746,13 @@ class AudioAgent:
                     print("[AUDIO_AGENT] Loading Faster-Whisper (tiny.en)...", flush=True)
                     self._whisper_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
 
+                vad_params = {"threshold": self.vad_threshold} if self.vad_threshold is not None else None
                 segments, _ = self._whisper_model.transcribe(
                     filename,
                     condition_on_previous_text=False,
                     vad_filter=True,
+                    vad_parameters=vad_params,
+                    initial_prompt=self.initial_prompt,
                 )
                 transcription = " ".join(seg.text for seg in segments).strip()
                 print(f"[AUDIO_AGENT] Heard (faster-whisper): '{transcription}'", flush=True)
@@ -560,6 +781,22 @@ class AudioAgent:
     # =========================================================================
     # WAKE-WORD DETECTION (STEP 5)
     # =========================================================================
+
+    @staticmethod
+    def _resample_for_wakeword(audio_data: np.ndarray, target_chunk_size: int = 1280) -> np.ndarray:
+        """Resample audio data to 16kHz target chunk size using band-limited Fourier filtering.
+
+        Preserves amplitude range [-32768, 32767] and int16 dtype.
+        If already target_chunk_size, returns without resampling.
+        """
+        if audio_data is None or len(audio_data) == 0:
+            return np.zeros(0, dtype=np.int16)
+
+        if len(audio_data) == target_chunk_size:
+            return audio_data.astype(np.int16)
+
+        resampled = scipy.signal.resample(audio_data.astype(np.float32), target_chunk_size)
+        return np.clip(resampled, -32768.0, 32767.0).astype(np.int16)
 
     def load_wake_word(self) -> bool:
         """Load OpenWakeWord model."""
@@ -659,9 +896,7 @@ class AudioAgent:
                     audio_data = audio_data.flatten()
 
                 if use_resampling:
-                    step = len(audio_data) / target_chunk_size
-                    indices = np.arange(0, len(audio_data), step)[:target_chunk_size].astype(int)
-                    audio_data = audio_data[indices]
+                    audio_data = self._resample_for_wakeword(audio_data, target_chunk_size=target_chunk_size)
 
                 self.oww_model.predict(audio_data)
                 for mdl in self.oww_model.prediction_buffer.keys():
@@ -679,15 +914,118 @@ class AudioAgent:
         """Release audio devices, subprocesses, and streams cleanly."""
         print("[AUDIO_AGENT] Cleaning up audio resources...", flush=True)
         self.stop_tts_worker()
-        if self.current_audio_process:
-            try:
-                self.current_audio_process.terminate()
-                self.current_audio_process.wait(timeout=1.0)
-            except Exception:
-                pass
-            self.current_audio_process = None
+        proc = self.current_audio_process
+        self.current_audio_process = None
+        if proc:
+            self._reap_process(proc, timeout=1.0)
 
         try:
             sd.stop()
         except Exception:
             pass
+
+
+# =============================================================================
+# HEADLESS TTS SYNTHESIS (ARIS 2.0 / SERVER & TEST UTILITY)
+# =============================================================================
+
+def synthesize_wav(
+    text: str,
+    voice_model: str = "piper/en_GB-semaine-medium.onnx",
+    output_path: Optional[str] = None,
+    timeout: float = 15.0,
+) -> bytes:
+    """Synthesize text via Piper into standard WAV bytes without opening audio hardware.
+
+    Headless speech synthesis designed for server endpoints, test doubles, and network delivery.
+    Does not initialize sounddevice, query PortAudio devices, or touch physical speakers.
+
+    Audio Specifications:
+        - Container: Standard RIFF WAVE (audio/wav)
+        - Format: Linear PCM (WAVE_FORMAT_PCM = 0x0001)
+        - Channels: 1 (Mono)
+        - Sample Depth: 16-bit signed integer (little-endian, 2 bytes per sample)
+        - Sample Rate: Native voice model rate (22,050 Hz for en_GB-semaine-medium)
+
+    Args:
+        text: Input text string to synthesize.
+        voice_model: Path to Piper ONNX voice model file.
+        output_path: Optional file path to write the generated WAV bytes to.
+        timeout: Maximum execution time in seconds before terminating the subprocess.
+
+    Returns:
+        bytes: Complete, valid WAV file bytes on success, or b"" on empty input or error.
+    """
+    if not text or not isinstance(text, str):
+        return b""
+
+    clean = re.sub(r"[^\w\s,.!?:-]", "", text)
+    if not clean.strip():
+        return b""
+
+    piper_bin = AudioAgent._find_piper_binary()
+    if not os.path.exists(piper_bin) and not shutil.which(piper_bin):
+        print(f"[AUDIO_AGENT ERROR] Piper binary not found at '{piper_bin}'", flush=True)
+        return b""
+
+    if not os.path.exists(voice_model):
+        print(f"[AUDIO_AGENT ERROR] Voice model not found at '{voice_model}'", flush=True)
+        return b""
+
+    sample_rate = AudioAgent.get_voice_model_sample_rate(voice_model, default_rate=22050)
+
+    cmd = [piper_bin, "--model", voice_model, "--output-raw"]
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stdout_data, stderr_data = proc.communicate(
+            input=clean.encode("utf-8") + b"\n",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"[AUDIO_AGENT WARNING] Piper synthesis timed out after {timeout}s", flush=True)
+        if proc:
+            AudioAgent._reap_process(proc, timeout=0.5)
+        return b""
+    except Exception as e:
+        print(f"[AUDIO_AGENT ERROR] Headless Piper execution failed: {e}", flush=True)
+        if proc:
+            AudioAgent._reap_process(proc, timeout=0.5)
+        return b""
+    finally:
+        if proc and proc.poll() is None:
+            AudioAgent._reap_process(proc, timeout=0.5)
+
+    if proc.returncode != 0:
+        err_msg = stderr_data.decode("utf-8", errors="replace").strip() if stderr_data else ""
+        print(f"[AUDIO_AGENT ERROR] Piper exited with code {proc.returncode}: {err_msg}", flush=True)
+        return b""
+
+    if not stdout_data:
+        return b""
+
+    wav_buffer = io.BytesIO()
+    with wave.open(wav_buffer, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(stdout_data)
+
+    wav_bytes = wav_buffer.getvalue()
+
+    if output_path:
+        try:
+            out_dir = os.path.dirname(os.path.abspath(output_path))
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            with open(output_path, "wb") as f:
+                f.write(wav_bytes)
+        except Exception as e:
+            print(f"[AUDIO_AGENT ERROR] Failed to write WAV to '{output_path}': {e}", flush=True)
+
+    return wav_bytes

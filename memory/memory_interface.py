@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 import time
 from typing import Any, Dict, List, Optional
 
+DEFAULT_SESSION_ID = "legacy_default"
+DEFAULT_CLIENT_ID = "legacy"
+
 
 @dataclass
 class ConversationTurn:
@@ -23,12 +26,16 @@ class ConversationTurn:
         timestamp: Deterministic Unix timestamp in seconds (epoch float).
         id: Optional unique integer identifier (assigned by store upon persistence).
         metadata: Optional dictionary for contextual flags (intent, model, latency, etc.).
+        session_id: Session identifier isolating conversation streams.
+        client_id: Originating client identifier.
     """
     user_message: str
     assistant_message: str
     timestamp: float = field(default_factory=time.time)
     id: Optional[int] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    session_id: str = DEFAULT_SESSION_ID
+    client_id: str = DEFAULT_CLIENT_ID
 
     def __post_init__(self):
         """Validate turn fields upon creation."""
@@ -41,10 +48,20 @@ class ConversationTurn:
         if self.id is not None and (not isinstance(self.id, int) or self.id <= 0):
             raise ValueError("ConversationTurn id must be a positive integer or None.")
 
-        # Normalize message strings
+        # Normalize message and identity strings
         self.user_message = self.user_message.strip()
         self.assistant_message = self.assistant_message.strip()
         self.timestamp = float(self.timestamp)
+        self.session_id = (
+            self.session_id.strip()
+            if isinstance(self.session_id, str) and self.session_id.strip()
+            else DEFAULT_SESSION_ID
+        )
+        self.client_id = (
+            self.client_id.strip()
+            if isinstance(self.client_id, str) and self.client_id.strip()
+            else DEFAULT_CLIENT_ID
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert conversation turn to serializable dictionary."""
@@ -54,6 +71,8 @@ class ConversationTurn:
             "assistant_message": self.assistant_message,
             "timestamp": self.timestamp,
             "metadata": deepcopy(self.metadata),
+            "session_id": self.session_id,
+            "client_id": self.client_id,
         }
 
     @classmethod
@@ -65,7 +84,54 @@ class ConversationTurn:
             timestamp=data.get("timestamp", time.time()),
             id=data.get("id"),
             metadata=data.get("metadata", {}),
+            session_id=data.get("session_id", DEFAULT_SESSION_ID),
+            client_id=data.get("client_id", DEFAULT_CLIENT_ID),
         )
+
+
+@dataclass
+class SessionRecord:
+    """Represents a registered client session in the ARIS session registry."""
+    session_id: str
+    client_id: str
+    client_type: str = "api_client"
+    created_at: float = field(default_factory=time.time)
+    last_active_at: float = field(default_factory=time.time)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.session_id, str) or not self.session_id.strip():
+            raise ValueError("SessionRecord session_id cannot be empty.")
+        if not isinstance(self.client_id, str) or not self.client_id.strip():
+            raise ValueError("SessionRecord client_id cannot be empty.")
+        if not isinstance(self.client_type, str) or not self.client_type.strip():
+            raise ValueError("SessionRecord client_type cannot be empty.")
+        self.session_id = self.session_id.strip()
+        self.client_id = self.client_id.strip()
+        self.client_type = self.client_type.strip()
+        self.created_at = float(self.created_at)
+        self.last_active_at = float(self.last_active_at)
+
+
+@dataclass
+class SensorEvent:
+    """Represents an IoT/hardware sensor event isolated from conversational turns."""
+    client_id: str
+    sensor_type: str
+    payload: Dict[str, Any] = field(default_factory=dict)
+    timestamp: float = field(default_factory=time.time)
+    acknowledged: bool = False
+    id: Optional[int] = None
+
+    def __post_init__(self):
+        if not isinstance(self.client_id, str) or not self.client_id.strip():
+            raise ValueError("SensorEvent client_id cannot be empty.")
+        if not isinstance(self.sensor_type, str) or not self.sensor_type.strip():
+            raise ValueError("SensorEvent sensor_type cannot be empty.")
+        self.client_id = self.client_id.strip()
+        self.sensor_type = self.sensor_type.strip()
+        self.timestamp = float(self.timestamp)
+        self.acknowledged = bool(self.acknowledged)
 
 
 @dataclass
@@ -253,12 +319,17 @@ class BaseMemoryStore(ABC):
         pass
 
     @abstractmethod
-    def get_recent_conversation(self, limit: int = 10) -> List[ConversationTurn]:
+    def get_recent_conversation(
+        self,
+        limit: int = 10,
+        session_id: Optional[str] = None,
+    ) -> List[ConversationTurn]:
         """Retrieve up to limit most recent conversation turns in chronological order.
 
         Args:
             limit: Maximum number of recent turns to retrieve (default 10).
                    If limit <= 0, returns an empty list.
+            session_id: Optional session identifier. Defaults to DEFAULT_SESSION_ID.
 
         Returns:
             List[ConversationTurn]: Chronologically ordered list (oldest to newest
@@ -267,12 +338,50 @@ class BaseMemoryStore(ABC):
         pass
 
     @abstractmethod
-    def clear_conversation(self) -> int:
-        """Clear all conversation history turns.
+    def clear_conversation(self, session_id: Optional[str] = None) -> int:
+        """Clear conversation history turns for the specified session.
 
-        Must NOT affect long-term memories.
+        Must NOT affect long-term memories or other sessions.
+
+        Args:
+            session_id: Optional session identifier. Defaults to DEFAULT_SESSION_ID.
 
         Returns:
             int: Number of conversation turns removed.
         """
         pass
+
+    # =========================================================================
+    # SESSION REGISTRY & SENSOR EVENT CONTRACTS (STAGE C1)
+    # =========================================================================
+
+    def register_session(
+        self,
+        session_id: str,
+        client_id: str,
+        client_type: str = "api_client",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> SessionRecord:
+        """Register or touch a client session."""
+        raise NotImplementedError
+
+    def get_session(self, session_id: str) -> Optional[SessionRecord]:
+        """Look up a registered session by session_id."""
+        raise NotImplementedError
+
+    def save_sensor_event(self, event: SensorEvent) -> int:
+        """Persist a hardware/IoT sensor event."""
+        raise NotImplementedError
+
+    def get_sensor_events(
+        self,
+        client_id: Optional[str] = None,
+        limit: int = 50,
+        unacknowledged_only: bool = False,
+    ) -> List[SensorEvent]:
+        """Retrieve sensor events ordered newest-first."""
+        raise NotImplementedError
+
+    def acknowledge_sensor_event(self, event_id: int) -> bool:
+        """Mark a sensor event as acknowledged."""
+        raise NotImplementedError

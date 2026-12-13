@@ -194,8 +194,8 @@ class IntentRouter:
 
         return None
 
-    def _parse_memory_recall(self, text: str) -> Optional[dict]:
-        """Parse explicit queries asking what ARIS remembers."""
+    def _parse_memory_recall_phrase(self, text: str) -> Optional[dict]:
+        """Parse a single recall query phrase asking what ARIS remembers."""
         lower = text.lower().strip().rstrip(".?!")
 
         # 1. Category-specific recall
@@ -214,19 +214,23 @@ class IntentRouter:
 
         # 2. Key-specific recall
         fav_match = re.search(
-            r"^(?:(?:what\s+do\s+you\s+remember\s+about|tell\s+me\s+what\s+you\s+remember\s+about|do\s+you\s+remember|what\s+is|what's)\s+my\s+favorite\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?))$",
+            r"^(?:(?:what\s+do\s+you\s+remember\s+about|tell\s+me\s+what\s+you\s+remember\s+about|do\s+you\s+remember|do\s+you\s+know|what\s+is|what's|what\s+are)\s+my\s+favou?rite\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?))$",
             lower,
         )
         if fav_match:
             item = fav_match.group(1).strip().replace(" ", "_")
+            if item == "colors":
+                item = "color"
             return {"action": MemoryAction.RECALL.value, "category": "preference", "key": f"favorite_{item}"}
 
         key_match = re.search(
-            r"^(?:what\s+do\s+you\s+remember\s+about|tell\s+me\s+what\s+you\s+remember\s+about|do\s+you\s+remember)\s+my\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)$",
+            r"^(?:what\s+do\s+you\s+remember\s+about|tell\s+me\s+what\s+you\s+remember\s+about|do\s+you\s+remember|do\s+you\s+know)\s+my\s+([a-zA-Z_]+(?:\s+[a-zA-Z_]+)?)$",
             lower,
         )
         if key_match:
             k = key_match.group(1).strip().replace(" ", "_")
+            if k in ("favorite_colors", "favorite_color", "colors"):
+                return {"action": MemoryAction.RECALL.value, "category": "preference", "key": "favorite_color"}
             return {"action": MemoryAction.RECALL.value, "category": None, "key": k}
 
         prof_match = re.search(
@@ -246,6 +250,31 @@ class IntentRouter:
             lower,
         ):
             return {"action": MemoryAction.RECALL.value, "category": None, "key": None}
+
+        return None
+
+    def _parse_memory_recall(self, text: str) -> Optional[dict]:
+        """Parse explicit queries asking what ARIS remembers, resilient to STT repetitions."""
+        res = self._parse_memory_recall_phrase(text)
+        if res:
+            return res
+
+        clean = text.strip()
+
+        # Check for phrase repetitions from STT
+        collapsed = re.sub(r"\b(.{4,60}?)(?:[\s,.;!?]+)\1\b", r"\1", clean, flags=re.IGNORECASE).strip()
+        if collapsed != clean:
+            res = self._parse_memory_recall_phrase(collapsed)
+            if res:
+                return res
+
+        # Check multi-sentence segments
+        segments = [s.strip() for s in re.split(r"[.!?;\n]+", clean) if s.strip()]
+        if len(segments) > 1:
+            for seg in segments:
+                res = self._parse_memory_recall_phrase(seg)
+                if res:
+                    return res
 
         return None
 
