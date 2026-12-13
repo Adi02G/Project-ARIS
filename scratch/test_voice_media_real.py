@@ -18,6 +18,8 @@ from core.state_manager import StateManager, SoundManager
 from core.llm_manager import LLMManager
 from core.intent_router import IntentRouter, Intent
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from tools.media_player import SystemMediaPlayer, MediaState
 from tools.media_search import MockMediaSearch, MediaResult
 from agents.media_agent import MediaAgent
@@ -96,6 +98,7 @@ def run_tests():
         system_prompt=SYSTEM_PROMPT,
         intent_router=intent_router,
         media_agent=media_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_callback,
     )
     print("  PASS: Production Orchestrator, MediaAgent, and LibVLC initialized.")

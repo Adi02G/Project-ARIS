@@ -26,6 +26,8 @@ from core.state_manager import StateManager, SoundManager
 from core.llm_manager import LLMManager
 from core.intent_router import IntentRouter
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from agents.media_agent import MediaAgent
 from tools.media_player import SystemMediaPlayer, MediaState
 from tools.media_search import MockMediaSearch, MediaResult
@@ -70,6 +72,7 @@ def run_real_orchestrator_media_test():
         system_prompt="ARIS test prompt",
         intent_router=intent_router,
         media_agent=media_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=record_tts,
     )
 

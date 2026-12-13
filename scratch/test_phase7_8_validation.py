@@ -23,6 +23,8 @@ from core.ocr import TesseractOCR
 from agents.vision_agent import VisionAgent
 from core.intent_router import IntentRouter, Intent
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager, SoundManager, BotStates
 
 
@@ -80,6 +82,7 @@ def run_phase_7_8_validation():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=vision_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=on_tts,
     )
 
@@ -217,7 +220,7 @@ def run_phase_7_8_validation():
     tts_outputs.clear()
     unavail_cam = BrokenCamera()
     err_agent_a = VisionAgent(camera=unavail_cam, vision_model=vision_model, ocr=ocr)
-    orch_a = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=err_agent_a, tts_enqueue_callback=on_tts)
+    orch_a = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=err_agent_a, memory_manager=MemoryManager(MockMemoryStore()), tts_enqueue_callback=on_tts)
     orch_a.handle_request("What do you see?")
     res_a = " ".join(tts_outputs)
     print(f"  Spoken Error: '{res_a}'")
@@ -238,7 +241,7 @@ def run_phase_7_8_validation():
     tts_outputs.clear()
     unavail_model = BrokenVisionModel()
     err_agent_c = VisionAgent(camera=camera, vision_model=unavail_model, ocr=ocr)
-    orch_c = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=err_agent_c, tts_enqueue_callback=on_tts)
+    orch_c = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=err_agent_c, memory_manager=MemoryManager(MockMemoryStore()), tts_enqueue_callback=on_tts)
     orch_c.handle_request("What do you see?")
     res_c = " ".join(tts_outputs)
     print(f"  Spoken Error: '{res_c}'")
@@ -250,7 +253,7 @@ def run_phase_7_8_validation():
     tts_outputs.clear()
     empty_model = EmptyVisionModel()
     err_agent_d = VisionAgent(camera=camera, vision_model=empty_model, ocr=ocr)
-    orch_d = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=err_agent_d, tts_enqueue_callback=on_tts)
+    orch_d = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=err_agent_d, memory_manager=MemoryManager(MockMemoryStore()), tts_enqueue_callback=on_tts)
     orch_d.handle_request("What do you see?")
     res_d = " ".join(tts_outputs)
     print(f"  Spoken Error: '{res_d}'")

@@ -1,0 +1,478 @@
+[
+  {
+    "filename": "cat1_karnataka_cm_1.wav",
+    "category": "QUIET_DIAGNOSTIC",
+    "spoken_ref": null,
+    "is_evaluable": false,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "Put in there, you learn my message.",
+        "duration_s": 0.518,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.4,
+            "end": 3.34,
+            "text": " Put in there, you learn my message."
+          }
+        ],
+        "wer": null,
+        "cer": null
+      },
+      "0.7": {
+        "transcript": "Put in there, you learn my message.",
+        "duration_s": 0.26,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.4,
+            "end": 3.28,
+            "text": " Put in there, you learn my message."
+          }
+        ],
+        "wer": null,
+        "cer": null
+      },
+      "0.74": {
+        "transcript": "Put in there, you learn my message.",
+        "duration_s": 0.273,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.4,
+            "end": 3.28,
+            "text": " Put in there, you learn my message."
+          }
+        ],
+        "wer": null,
+        "cer": null
+      },
+      "0.75": {
+        "transcript": "Put in there, you learn my message.",
+        "duration_s": 0.277,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.4,
+            "end": 3.28,
+            "text": " Put in there, you learn my message."
+          }
+        ],
+        "wer": null,
+        "cer": null
+      }
+    }
+  },
+  {
+    "filename": "cat1_karnataka_cm_2.wav",
+    "category": "QUIET_DIAGNOSTIC",
+    "spoken_ref": null,
+    "is_evaluable": false,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "",
+        "duration_s": 0.029,
+        "num_segments": 0,
+        "segments": [],
+        "wer": null,
+        "cer": null
+      },
+      "0.7": {
+        "transcript": "",
+        "duration_s": 0.033,
+        "num_segments": 0,
+        "segments": [],
+        "wer": null,
+        "cer": null
+      },
+      "0.74": {
+        "transcript": "",
+        "duration_s": 0.033,
+        "num_segments": 0,
+        "segments": [],
+        "wer": null,
+        "cer": null
+      },
+      "0.75": {
+        "transcript": "",
+        "duration_s": 0.031,
+        "num_segments": 0,
+        "segments": [],
+        "wer": null,
+        "cer": null
+      }
+    }
+  },
+  {
+    "filename": "cat2_api_design.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "How should the frontend communicate with the API?",
+    "is_evaluable": true,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "How should I front-end communicate with the API?",
+        "duration_s": 0.312,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.11,
+            "end": 6.99,
+            "text": " How should I front-end communicate with the API?"
+          }
+        ],
+        "wer": 0.125,
+        "cer": 0.0625
+      },
+      "0.7": {
+        "transcript": "How should I front-end communicate with the API?",
+        "duration_s": 0.331,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.14,
+            "end": 6.99,
+            "text": " How should I front-end communicate with the API?"
+          }
+        ],
+        "wer": 0.125,
+        "cer": 0.0625
+      },
+      "0.74": {
+        "transcript": "How should I front-end communicate with the API?",
+        "duration_s": 0.326,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.14,
+            "end": 6.99,
+            "text": " How should I front-end communicate with the API?"
+          }
+        ],
+        "wer": 0.125,
+        "cer": 0.0625
+      },
+      "0.75": {
+        "transcript": "How should I front-end communicate with the API?",
+        "duration_s": 0.303,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.14,
+            "end": 6.99,
+            "text": " How should I front-end communicate with the API?"
+          }
+        ],
+        "wer": 0.125,
+        "cer": 0.0625
+      }
+    }
+  },
+  {
+    "filename": "cat2_bengaluru_weather.wav",
+    "category": "VALID_SPOKEN (LABEL_MISMATCH)",
+    "spoken_ref": "Who is the chief minister of Karnataka?",
+    "is_evaluable": true,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "Who is the Chief Minister of Karnataka?",
+        "duration_s": 0.294,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 2.7,
+            "end": 6.99,
+            "text": " Who is the Chief Minister of Karnataka?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.7": {
+        "transcript": "Who is the Chief Minister of Karnataka?",
+        "duration_s": 0.297,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 2.7,
+            "end": 6.99,
+            "text": " Who is the Chief Minister of Karnataka?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.74": {
+        "transcript": "Who is the Chief Minister of Karnataka?",
+        "duration_s": 0.298,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 2.7,
+            "end": 6.99,
+            "text": " Who is the Chief Minister of Karnataka?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.75": {
+        "transcript": "Who is the Chief Minister of Karnataka?",
+        "duration_s": 0.294,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 2.7,
+            "end": 6.99,
+            "text": " Who is the Chief Minister of Karnataka?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      }
+    }
+  },
+  {
+    "filename": "cat2_biology_dev.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "What is the latest development in biology?",
+    "is_evaluable": true,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "What is the latest development in biology?",
+        "duration_s": 0.293,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 4.68,
+            "text": " What is the latest development in biology?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.7": {
+        "transcript": "What is the latest development in biology?",
+        "duration_s": 0.298,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 4.65,
+            "text": " What is the latest development in biology?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.74": {
+        "transcript": "What is the latest development in biology?",
+        "duration_s": 0.283,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 4.62,
+            "text": " What is the latest development in biology?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.75": {
+        "transcript": "What is the latest development in biology?",
+        "duration_s": 0.272,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 4.62,
+            "text": " What is the latest development in biology?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      }
+    }
+  },
+  {
+    "filename": "cat2_north_dakota_gov.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "Who is the governor of North Dakota?",
+    "is_evaluable": true,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "Who is the governor of North Dakota?",
+        "duration_s": 0.276,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.24,
+            "text": " Who is the governor of North Dakota?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.7": {
+        "transcript": "Who is the governor of North Dakota?",
+        "duration_s": 0.253,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.24,
+            "text": " Who is the governor of North Dakota?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.74": {
+        "transcript": "Who is the governor of North Dakota?",
+        "duration_s": 0.26,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.24,
+            "text": " Who is the governor of North Dakota?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "0.75": {
+        "transcript": "Who is the governor of North Dakota?",
+        "duration_s": 0.272,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.24,
+            "text": " Who is the governor of North Dakota?"
+          }
+        ],
+        "wer": 0.0,
+        "cer": 0.0
+      }
+    }
+  },
+  {
+    "filename": "cat3_unrelated_timer.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "Set a timer for fifteen minutes and remind me to call John.",
+    "is_evaluable": true,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "Set the timer for the 15 minutes minute, 15 minutes and reminds me to call.",
+        "duration_s": 0.31,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 7.0,
+            "text": " Set the timer for the 15 minutes minute, 15 minutes and reminds me to call."
+          }
+        ],
+        "wer": 0.6667,
+        "cer": 0.5
+      },
+      "0.7": {
+        "transcript": "Set the timer for the contents minute, 50 minutes and reminds me to call.",
+        "duration_s": 0.278,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.02,
+            "end": 7.0,
+            "text": " Set the timer for the contents minute, 50 minutes and reminds me to call."
+          }
+        ],
+        "wer": 0.5833,
+        "cer": 0.4828
+      },
+      "0.74": {
+        "transcript": "Set the timer for the contents minute, 50 minutes and reminds me to call.",
+        "duration_s": 0.29,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.02,
+            "end": 7.0,
+            "text": " Set the timer for the contents minute, 50 minutes and reminds me to call."
+          }
+        ],
+        "wer": 0.5833,
+        "cer": 0.4828
+      },
+      "0.75": {
+        "transcript": "Set the timer for the contents minute, 50 minutes and reminds me to call.",
+        "duration_s": 0.307,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.02,
+            "end": 7.0,
+            "text": " Set the timer for the contents minute, 50 minutes and reminds me to call."
+          }
+        ],
+        "wer": 0.5833,
+        "cer": 0.4828
+      }
+    }
+  },
+  {
+    "filename": "cat4_ambient_silence.wav",
+    "category": "AMBIENT_SILENCE",
+    "spoken_ref": "",
+    "is_evaluable": false,
+    "threshold_results": {
+      "0.5": {
+        "transcript": "It's all over.",
+        "duration_s": 0.26,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.72,
+            "end": 2.0,
+            "text": " It's all over."
+          }
+        ],
+        "wer": null,
+        "cer": null
+      },
+      "0.7": {
+        "transcript": "We've fallen over.",
+        "duration_s": 0.25,
+        "num_segments": 1,
+        "segments": [
+          {
+            "start": 0.78,
+            "end": 1.7,
+            "text": " We've fallen over."
+          }
+        ],
+        "wer": null,
+        "cer": null
+      },
+      "0.74": {
+        "transcript": "",
+        "duration_s": 0.023,
+        "num_segments": 0,
+        "segments": [],
+        "wer": null,
+        "cer": null
+      },
+      "0.75": {
+        "transcript": "",
+        "duration_s": 0.025,
+        "num_segments": 0,
+        "segments": [],
+        "wer": null,
+        "cer": null
+      }
+    }
+  }
+]

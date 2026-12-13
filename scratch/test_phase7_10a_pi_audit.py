@@ -32,6 +32,8 @@ from core.ocr import OCRInterface, TesseractOCR
 from agents.vision_agent import VisionAgent
 from core.intent_router import IntentRouter
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager, SoundManager, BotStates
 
 
@@ -182,6 +184,7 @@ def run_pi_readiness_audit():
         system_prompt="",
         intent_router=intent_router,
         vision_agent=absent_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=on_tts,
     )
 

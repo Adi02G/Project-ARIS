@@ -23,6 +23,8 @@ if REPO_ROOT not in sys.path:
 from agents.media_agent import MediaAgent
 from core.intent_router import IntentRouter
 from core.orchestrator import BotStates, Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager
 from tools.media_player import MediaState, SystemMediaPlayer
 from tools.media_resolver import YouTubeMediaResolver
@@ -79,6 +81,7 @@ def test_voice_online_media_e2e():
         system_prompt="",
         intent_router=intent_router,
         media_agent=media_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=mock_tts_enqueue,
     )
 

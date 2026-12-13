@@ -29,6 +29,8 @@ if PROJECT_ROOT not in sys.path:
 
 from core.intent_router import IntentRouter
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager, SoundManager
 from agents.internet_agent import InternetAgent
 from tools.web_search import WebSearchTool
@@ -147,6 +149,7 @@ class TestLiveInformationGrounding(unittest.TestCase):
             system_prompt="ARIS Prompt",
             internet_agent=net_agent,
             intent_router=self.router,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=self._fake_tts,
         )
 
@@ -191,6 +194,7 @@ class TestLiveInformationGrounding(unittest.TestCase):
             system_prompt="ARIS Prompt",
             internet_agent=net_agent,
             intent_router=self.router,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=self._fake_tts,
         )
 
@@ -213,17 +217,17 @@ class TestLiveInformationGrounding(unittest.TestCase):
         Note: This is prompt guidance and does not guarantee that a real LLM will follow it.
         """
         evidence_summary = (
-            "SEARCH RESULTS for 'Who discovered the artifact?':\n"
-            "[1] Journal - Single Source\n"
-            "Snippet: Researcher Jane Smith claims to have found the artifact in 2024."
+            "SEARCH RESULTS for 'Who is the chief minister of Tamil Nadu?':\n"
+            "[1] Single Source Report on Tamil Nadu\n"
+            "Snippet: An independent researcher claims C. Joseph Vijay was sworn in as chief minister of Tamil Nadu in 2026."
         )
         fake_search = FakeSearchTool({
             "status": "success",
             "source": "fallback",
-            "query": "Who discovered the artifact?",
-            "title": "Journal",
-            "snippet": "Researcher Jane Smith...",
-            "results": [{"title": "Journal", "body": "Jane Smith"}],
+            "query": "Who is the chief minister of Tamil Nadu?",
+            "title": "Single Source Report on Tamil Nadu",
+            "snippet": "An independent researcher claims...",
+            "results": [{"title": "Single Source Report on Tamil Nadu", "body": "An independent researcher claims C. Joseph Vijay was sworn in as chief minister of Tamil Nadu in 2026."}],
             "summary": evidence_summary,
         })
         net_agent = InternetAgent(search_tool=fake_search)
@@ -235,6 +239,7 @@ class TestLiveInformationGrounding(unittest.TestCase):
             system_prompt="ARIS Prompt",
             internet_agent=net_agent,
             intent_router=self.router,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=self._fake_tts,
         )
 
@@ -258,9 +263,9 @@ class TestLiveInformationGrounding(unittest.TestCase):
             "title": "Chief Minister of Tamil Nadu",
             "snippet": "Vijay was sworn in on 10 May 2026.",
             "results": [
-                {"title": "Chief Minister", "body": "Vijay was sworn in."},
+                {"title": "Chief Minister of Tamil Nadu", "body": "Vijay was sworn in on 10 May 2026."},
             ],
-            "summary": "SEARCH RESULTS for 'Who is the chief minister of Tamil Nadu?':\n[1] Chief Minister\nSnippet: Vijay was sworn in.",
+            "summary": "SEARCH RESULTS for 'Who is the chief minister of Tamil Nadu?':\n[1] Chief Minister of Tamil Nadu\nSnippet: Vijay was sworn in on 10 May 2026.",
         }
         for key in ("status", "source", "query", "title", "snippet", "results", "summary"):
             self.assertIn(key, fake_res)
@@ -276,6 +281,7 @@ class TestLiveInformationGrounding(unittest.TestCase):
             system_prompt="ARIS Prompt",
             internet_agent=net_agent,
             intent_router=self.router,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=self._fake_tts,
         )
 
@@ -293,10 +299,10 @@ class TestLiveInformationGrounding(unittest.TestCase):
             "status": "success",
             "source": "fallback",
             "query": "Who is the chief minister of Tamil Nadu?",
-            "title": "CM",
+            "title": "Chief Minister of Tamil Nadu",
             "snippet": "Info",
-            "results": [{"title": "CM", "body": "Info"}],
-            "summary": "SEARCH RESULTS for 'q':\n[1] CM\nSnippet: Info",
+            "results": [{"title": "Chief Minister of Tamil Nadu", "body": "Info"}],
+            "summary": "SEARCH RESULTS for 'Who is the chief minister of Tamil Nadu?':\n[1] Chief Minister of Tamil Nadu\nSnippet: Info",
         })
         net_agent = InternetAgent(search_tool=fake_search)
         net_agent.is_connected = lambda **kwargs: True
@@ -307,6 +313,7 @@ class TestLiveInformationGrounding(unittest.TestCase):
             system_prompt="ARIS Prompt",
             internet_agent=net_agent,
             intent_router=self.router,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=self._fake_tts,
         )
 

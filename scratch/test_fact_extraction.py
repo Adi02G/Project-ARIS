@@ -124,6 +124,25 @@ class TestHighConfidencePreferences(unittest.TestCase):
         self.assertEqual(candidates[0].value, "blue")
         self.assertGreaterEqual(candidates[0].confidence, 0.85)
 
+    def test_extract_repeated_sentences_and_punctuation_resilience(self):
+        """Phase B Priority 1: Validate deterministic fact extraction resilience to repeated sentences and punctuation."""
+        cases = [
+            "My favorite color is blue. My favorite color is blue.",
+            "My favorite color is blue, my favorite color is blue.",
+            "My favorite color is blue... My favorite color is blue!",
+            "My favorite color is blue my favorite color is blue",
+            "My favorite color is blue...",
+            "My favorite color is blue!",
+            "My favorite color is blue now. My favorite color is blue now.",
+        ]
+        for utterance in cases:
+            candidates = self.extractor.extract_and_validate(utterance)
+            self.assertEqual(len(candidates), 1, f"Expected 1 candidate for: {utterance}")
+            self.assertEqual(candidates[0].category, "preference")
+            self.assertEqual(candidates[0].key, "favorite_color")
+            self.assertEqual(candidates[0].value, "blue")
+            self.assertGreaterEqual(candidates[0].confidence, 0.85)
+
     def test_extract_favorite_food(self):
         candidates = self.extractor.extract_and_validate("My favorite food is pizza.")
         self.assertEqual(len(candidates), 1)
@@ -592,6 +611,23 @@ class TestExplicitMemoryBehaviorPreserved(unittest.TestCase):
         context = self.manager.build_context(include_conversation=True, include_memories=True)
         self.assertIn("[LONG-TERM MEMORY]", context)
         self.assertIn("profile/name: Aditya", context)
+
+    def test_orchestrator_background_repeated_utterance_e2e(self):
+        """Phase B Priority 1: Verify background fact extraction handles repeated utterance from STT."""
+        def mock_stream(messages, model=None):
+            yield {"message": {"content": "Blue is a great color!"}}
+
+        self.mock_llm.chat_stream = MagicMock(side_effect=mock_stream)
+
+        # User statement with STT duplication
+        self.orch.handle_request("My favorite color is blue. My favorite color is blue.")
+        time.sleep(0.05)
+
+        memories = self.manager.list_memories()
+        self.assertEqual(len(memories), 1)
+        self.assertEqual(memories[0].category, "preference")
+        self.assertEqual(memories[0].key, "favorite_color")
+        self.assertEqual(memories[0].value, "blue")
 
 
 class TestPerformanceMetrics(unittest.TestCase):

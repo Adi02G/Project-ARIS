@@ -188,6 +188,31 @@ class TestPhase96MemoryCommands(unittest.TestCase):
         self.assertEqual(res_col.intent, Intent.MEMORY_REQUEST)
         self.assertEqual(res_col.actions_needed[0]["key"], "favorite_color")
 
+    def test_recall_do_you_know_and_plural_normalization(self):
+        """Phase B Priority 2: Verify 'do you know' and plural 'colors' route to MEMORY_REQUEST and normalize to favorite_color."""
+        router = IntentRouter()
+
+        cases = [
+            "Do you know my favorite color?",
+            "Do you know my favorite color",
+            "Do you know my favorite colors?",
+            "Do you know my favorite colors",
+            "Do you know my favourite color?",
+            "Do you remember my favorite color?",
+            "Do you remember my favorite colors?",
+            "What is my favorite color?",
+            "What is my favorite colors?",
+            "What are my favorite colors?",
+            "Do you know my favorite color? Do you know my favorite color?",
+        ]
+        for query in cases:
+            res = router.classify(query)
+            self.assertEqual(res.intent, Intent.MEMORY_REQUEST, f"Failed intent for: {query}")
+            self.assertEqual(res.actions_needed[0]["action"], MemoryAction.RECALL.value, f"Failed action for: {query}")
+            self.assertEqual(res.actions_needed[0]["category"], "preference", f"Failed category for: {query}")
+            self.assertEqual(res.actions_needed[0]["key"], "favorite_color", f"Failed key for: {query}")
+            self.assertEqual(res.entity, "favorite_color", f"Failed entity for: {query}")
+
     # =========================================================================
     # D. FORGET ROUTING & PARSING
     # =========================================================================
@@ -360,6 +385,35 @@ class TestPhase96MemoryCommands(unittest.TestCase):
 
         # 9. Conversation Turns should NOT be deleted by clear_memories!
         self.assertGreater(len(mem_manager.get_recent_conversation()), 0)
+
+        orchestrator.close()
+
+    def test_recall_do_you_know_and_plural_colors_e2e(self):
+        """Phase B Priority 2: Verify 'Do you know my favorite color?' and 'colors' recall value via Orchestrator."""
+        spoken_outputs = []
+        mem_manager = MemoryManager(MockMemoryStore())
+        orchestrator = self._create_orchestrator(
+            memory_manager=mem_manager,
+            tts_callback=lambda text: spoken_outputs.append(text),
+        )
+
+        # Store favorite_color
+        mem_manager.upsert_memory("preference", "favorite_color", "blue")
+
+        # 1. Singular with 'Do you know'
+        orchestrator.handle_request("Do you know my favorite color?")
+        self.assertEqual(len(spoken_outputs), 1)
+        self.assertEqual(spoken_outputs[-1], "Your favorite color is blue.")
+
+        # 2. Plural with 'Do you know'
+        orchestrator.handle_request("Do you know my favorite colors?")
+        self.assertEqual(len(spoken_outputs), 2)
+        self.assertEqual(spoken_outputs[-1], "Your favorite color is blue.")
+
+        # 3. Repeated utterance
+        orchestrator.handle_request("Do you know my favorite color? Do you know my favorite color?")
+        self.assertEqual(len(spoken_outputs), 3)
+        self.assertEqual(spoken_outputs[-1], "Your favorite color is blue.")
 
         orchestrator.close()
 
@@ -558,6 +612,157 @@ class TestPhase96MemoryCommands(unittest.TestCase):
         self.assertLess(avg_exec_lat_ms, 10.0, "Execution latency took > 10ms!")
 
         orchestrator.close()
+
+
+from core.state_manager import SoundManager as _BaseSoundManager
+
+
+class _StageASilentSound(_BaseSoundManager):
+    def play_sound(self, file_path): pass
+    def start_thinking_sound_loop(self): pass
+    def stop_thinking_sound_loop(self): pass
+
+
+class _StageAFakeLLM:
+    text_model = "gemma3:1b"
+    vision_model = "moondream"
+
+    def chat(self, messages, model=None, options=None):
+        return "Okay."
+
+    def chat_stream(self, messages, model=None, options=None):
+        yield {"message": {"content": "Okay."}}
+
+
+class TestStageAMemoryCommands(unittest.TestCase):
+    """Stage A Step 2 tests: save confirmation coverage, recall/update, and failure handling."""
+
+    def setUp(self):
+        import tempfile
+        from core.intent_router import IntentRouter
+        from core.orchestrator import Orchestrator
+        from core.state_manager import StateManager
+        from memory.memory_manager import MemoryManager
+        from memory.sqlite_memory import SQLiteMemoryStore
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "stage_a_commands.db")
+        self.store = SQLiteMemoryStore(db_path=self.db_path)
+        self.manager = MemoryManager(self.store)
+        self.router = IntentRouter()
+        self.spoken = []
+        self.orch = Orchestrator(
+            state_manager=StateManager(_StageASilentSound()),
+            llm_manager=_StageAFakeLLM(),
+            system_prompt="You are ARIS.",
+            intent_router=self.router,
+            tts_enqueue_callback=lambda t: self.spoken.append(t),
+            memory_manager=self.manager,
+        )
+
+    def tearDown(self):
+        self.orch.close()
+        self.tmp_dir.cleanup()
+
+    def _say(self, text: str) -> str:
+        self.spoken.clear()
+        self.orch.handle_request(text)
+        self.assertTrue(len(self.spoken) >= 1, f"No response spoken for: {text}")
+        return self.spoken[-1]
+
+    def test_valid_key_confirmations_updates_and_recall(self):
+        cases = [
+            ("Remember my name is Aditya", "Aditya"),
+            ("Remember my favorite color is emerald green", "emerald green"),
+            ("Remember my birthday is June 15", "June 15"),
+            ("Remember my occupation is software engineer", "software engineer"),
+            ("Remember my nickname is Adi", "Adi"),
+            ("Remember I like jazz music", "jazz"),
+            ("Remember my favorite food is masala dosa", "masala dosa"),
+            ("Remember I prefer dark mode", "dark mode"),
+            ("Remember my pet is Max", "Max"),
+        ]
+        for utterance, expected_val in cases:
+            reply = self._say(utterance)
+            low = reply.lower()
+            self.assertNotIn("error", low, f"Unexpected error reply '{reply}' for '{utterance}'")
+            self.assertIn("remember", low, f"Missing confirmation in '{reply}' for '{utterance}'")
+            self.assertIn(expected_val.lower(), low, f"Missing value '{expected_val}' in '{reply}'")
+
+        # Update existing key should produce update wording
+        update_reply = self._say("Remember my occupation is systems architect")
+        self.assertIn("updated", update_reply.lower())
+        self.assertIn("systems architect", update_reply.lower())
+
+        # Recall updated value
+        recall_reply = self._say("What is my occupation?")
+        self.assertIn("systems architect", recall_reply.lower())
+
+    def test_custom_fallback_key_confirmation_via_memory_handler(self):
+        from core.intent_router import Intent, IntentResult
+
+        for key, cat, val in [
+            ("music_preference", "preference", "ambient synth"),
+            ("food_preference", "preference", "ramen"),
+            ("preference", "preference", "metric units"),
+            ("custom_note", "fact", "desk lamp is smart"),
+        ]:
+            intent_res = IntentResult(
+                intent=Intent.MEMORY_REQUEST,
+                confidence=1.0,
+                entity=key,
+                classification_method="test",
+                actions_needed=[{
+                    "action": "memory_save",
+                    "category": cat,
+                    "key": key,
+                    "value": val,
+                    "status": "valid",
+                }],
+            )
+            self.spoken.clear()
+            self.orch._handle_memory_request(
+                text=f"remember {key} is {val}",
+                intent_result=intent_res,
+            )
+            self.assertTrue(len(self.spoken) >= 1)
+            reply = self.spoken[-1]
+            self.assertIn("remember", reply.lower())
+            self.assertIn(val.lower(), reply.lower())
+
+    def test_rejected_sensitive_save_never_claims_remembered(self):
+        for utterance, secret in [
+            ("Remember my password is secretPassword99!", "secretPassword99!"),
+            ("Remember my API key is sk-live-abcdef1234567890", "sk-live-abcdef1234567890"),
+        ]:
+            reply = self._say(utterance)
+            low = reply.lower()
+            self.assertIn("can't save passwords", low)
+            self.assertNotIn("i will remember", low)
+            self.assertNotIn("updated your", low)
+            self.assertNotIn(secret.lower(), low)
+        self.assertEqual(len(self.manager.list_memories()), 0)
+
+    def test_write_failure_does_not_claim_saved(self):
+        orig_upsert = self.manager.upsert_memory
+
+        try:
+            self.manager.upsert_memory = lambda *args, **kwargs: 0
+            reply_zero = self._say("Remember my favorite color is cobalt blue")
+            low_zero = reply_zero.lower()
+            self.assertNotIn("i will remember", low_zero)
+            self.assertNotIn("updated your", low_zero)
+
+            def raise_io(*args, **kwargs):
+                raise RuntimeError("disk full")
+
+            self.manager.upsert_memory = raise_io
+            reply_err = self._say("Remember my name is TestUser")
+            low_err = reply_err.lower()
+            self.assertIn("error", low_err)
+            self.assertNotIn("i will remember", low_err)
+        finally:
+            self.manager.upsert_memory = orig_upsert
 
 
 if __name__ == "__main__":

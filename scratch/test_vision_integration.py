@@ -14,6 +14,7 @@ Verifies:
 import os
 import re
 import sys
+import tempfile
 from typing import Optional
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,6 +25,8 @@ from core.state_manager import StateManager, SoundManager
 from core.llm_manager import LLMManager
 from core.intent_router import IntentRouter
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from tools.camera import CameraInterface, MockCamera, SystemCamera
 from core.vision_models import VisionModelInterface, OllamaVisionModel
 from core.ocr import OCRInterface, TesseractOCR
@@ -110,7 +113,11 @@ def run_tests():
     # TEST 2: VisionAgent Integration (MockCamera + Ollama/Moondream)
     # --------------------------------------------------
     print("\n[TEST 2] Verifying VisionAgent capture -> inference integration...")
+    import atexit
+    _tmp_cam_dir = tempfile.TemporaryDirectory(prefix="aris_vision_test_")
+    atexit.register(_tmp_cam_dir.cleanup)
     mock_cam = MockCamera()
+    mock_cam._default_dir = _tmp_cam_dir.name
     if prod_vision_model.is_available():
         test_agent = VisionAgent(camera=mock_cam, vision_model=prod_vision_model, ocr=prod_ocr)
         result = test_agent.capture_and_analyze("What do you see?")
@@ -141,6 +148,7 @@ def run_tests():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=agent_3,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_collector_3.enqueue,
         stream_text_callback=lambda txt, newline=True: stream_output_3.append(txt),
     )
@@ -180,6 +188,7 @@ def run_tests():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=agent_5,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_collector_5.enqueue,
     )
     orchestrator_5.handle_request("Read the text in this image.")
@@ -201,6 +210,7 @@ def run_tests():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=agent_6,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_collector_6.enqueue,
     )
     orchestrator_6.handle_request("What do you see?")
@@ -224,6 +234,7 @@ def run_tests():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=agent_7,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_collector_7.enqueue,
     )
     orchestrator_7.handle_request("Describe this image.")
@@ -251,6 +262,7 @@ def run_tests():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=agent_8,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_collector_8.enqueue,
     )
 

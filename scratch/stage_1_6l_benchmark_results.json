@@ -1,0 +1,63 @@
+{
+  "timestamp": "2026-10-22 14:27:02",
+  "target_model": "gemma3:1b",
+  "configuration": {
+    "num_ctx": 2048,
+    "num_thread": 4,
+    "keep_alive_during_test": "2m"
+  },
+  "pre_test_checks": {
+    "ollama_accessible": true,
+    "pre_loaded_models": []
+  },
+  "memory_baseline": {
+    "avail_ram_mb": 2626.5,
+    "total_ram_mb": 16068.7,
+    "avail_commit_mb": 1955.84,
+    "total_commit_mb": 25727.94,
+    "memory_load_pct": 83.0
+  },
+  "memory_under_load": {
+    "avail_ram_mb": 1997.38,
+    "total_ram_mb": 16068.7,
+    "avail_commit_mb": 1307.2,
+    "total_commit_mb": 26757.7,
+    "memory_load_pct": 87.0
+  },
+  "memory_post_eval": {
+    "avail_ram_mb": 1950.12,
+    "total_ram_mb": 16068.7,
+    "avail_commit_mb": 1250.31,
+    "total_commit_mb": 26757.7,
+    "memory_load_pct": 87.0
+  },
+  "memory_post_cleanup": {
+    "avail_ram_mb": 2652.17,
+    "total_ram_mb": 16068.7,
+    "avail_commit_mb": 3129.26,
+    "total_commit_mb": 26757.7,
+    "memory_load_pct": 83.0
+  },
+  "deltas": {
+    "warmup_commit_delta_mb": 648.64,
+    "warmup_ram_delta_mb": 629.12,
+    "post_eval_commit_delta_mb": 705.53,
+    "post_eval_ram_delta_mb": 676.38
+  },
+  "comparison_with_baseline": {
+    "baseline_default_commit_mb": 2064.6,
+    "measured_ctx_2048_commit_mb": 705.53,
+    "commit_savings_mb": 1359.07,
+    "baseline_default_ram_mb": 557.3,
+    "measured_ctx_2048_ram_mb": 676.38,
+    "ram_savings_mb": -119.08
+  },
+  "status": "SUCCESS",
+  "loaded_by_diagnostic": true,
+  "attribution_caveat": "System commit charge and physical RAM are measured globally via Windows GlobalMemoryStatusEx. Deltas reflect Ollama model allocation plus concurrent background OS and application activity during the measurement window.",
+  "errors": [],
+  "warmup_time_s": 7.096,
+  "eval_time_s": 0.288,
+  "eval_response": "OK",
+  "post_cleanup_models": []
+}

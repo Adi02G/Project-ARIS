@@ -46,6 +46,8 @@ if PROJECT_ROOT not in sys.path:
 
 from core.intent_router import Intent, IntentRouter
 from core.orchestrator import Orchestrator, _resolve_stop_control_pattern
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import SoundManager, StateManager
 from core.llm_manager import LLMManager
 from agents.media_agent import MediaAgent
@@ -378,6 +380,7 @@ class TestMediaIntentPhrasing(unittest.TestCase):
             system_prompt="ARIS Prompt",
             intent_router=self.router,
             media_agent=None,  # Disabled media
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=fake_tts,
         )
 
@@ -417,6 +420,7 @@ class TestMediaIntentPhrasing(unittest.TestCase):
             system_prompt="ARIS Prompt",
             intent_router=self.router,
             media_agent=None,  # Disabled media fixture
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=fake_tts,
         )
 
@@ -458,6 +462,7 @@ class TestMediaIntentPhrasing(unittest.TestCase):
             system_prompt="ARIS Prompt",
             intent_router=self.router,
             media_agent=tracking_media,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=fake_tts,
         )
 
@@ -484,6 +489,7 @@ class TestMediaIntentPhrasing(unittest.TestCase):
             system_prompt="ARIS Prompt",
             intent_router=self.router,
             media_agent=tracking_media,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=fake_tts,
         )
 
@@ -511,6 +517,7 @@ class TestMediaIntentPhrasing(unittest.TestCase):
             system_prompt="ARIS Prompt",
             intent_router=self.router,
             media_agent=tracking_media,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=fake_tts,
         )
 
@@ -540,6 +547,7 @@ class TestMediaIntentPhrasing(unittest.TestCase):
             system_prompt="ARIS Prompt",
             intent_router=self.router,
             media_agent=tracking_media,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=lambda msg: spoken_messages.append(msg),
         )
 

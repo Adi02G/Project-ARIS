@@ -1,0 +1,140 @@
+[
+  {
+    "filename": "cat1_karnataka_cm_1.wav",
+    "ref_status": "QUIET_DIAGNOSTIC (no speech spoken)",
+    "is_evaluable": false,
+    "intended_ref": "Who is the chief minister of Karnataka?",
+    "transcript": "Put in there, you learn my massage.",
+    "duration_s": 1.472,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.4,
+        "end": 3.4,
+        "text": " Put in there, you learn my massage."
+      }
+    ],
+    "wer": null,
+    "cer": null
+  },
+  {
+    "filename": "cat1_karnataka_cm_2.wav",
+    "ref_status": "QUIET_DIAGNOSTIC (no speech spoken)",
+    "is_evaluable": false,
+    "intended_ref": "Tell me about the Chief Minister of Karnataka and the state government.",
+    "transcript": "",
+    "duration_s": 0.029,
+    "num_segments": 0,
+    "segments": [],
+    "wer": null,
+    "cer": null
+  },
+  {
+    "filename": "cat2_api_design.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_ref": "How should the frontend communicate with the API?",
+    "transcript": "How should I front-end communicate with the API?",
+    "duration_s": 0.268,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.11,
+        "end": 5.71,
+        "text": " How should I front-end communicate with the API?"
+      }
+    ],
+    "wer": 0.125,
+    "cer": 0.0625
+  },
+  {
+    "filename": "cat2_bengaluru_weather.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_ref": "What is the current weather forecast for Bengaluru?",
+    "transcript": "Who is the chief minister of Karnataka?",
+    "duration_s": 0.262,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 2.7,
+        "end": 5.7,
+        "text": " Who is the chief minister of Karnataka?"
+      }
+    ],
+    "wer": 0.75,
+    "cer": 0.6
+  },
+  {
+    "filename": "cat2_biology_dev.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_ref": "What is the latest development in biology?",
+    "transcript": "what is the latest development in biology.",
+    "duration_s": 0.262,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 7.0,
+        "text": " what is the latest development in biology."
+      }
+    ],
+    "wer": 0.0,
+    "cer": 0.0
+  },
+  {
+    "filename": "cat2_north_dakota_gov.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_ref": "Who is the governor of North Dakota?",
+    "transcript": "Who is the governor of the Delta?",
+    "duration_s": 0.273,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 3.0,
+        "text": " Who is the governor of the Delta?"
+      }
+    ],
+    "wer": 0.2857,
+    "cer": 0.2
+  },
+  {
+    "filename": "cat3_unrelated_timer.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_ref": "Set a timer for fifteen minutes and remind me to call John.",
+    "transcript": "Set the timer for the contents minute 50 minutes and remind you to call",
+    "duration_s": 0.275,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 7.0,
+        "text": " Set the timer for the contents minute 50 minutes and remind you to call"
+      }
+    ],
+    "wer": 0.5833,
+    "cer": 0.5172
+  },
+  {
+    "filename": "cat4_ambient_silence.wav",
+    "ref_status": "AMBIENT_SILENCE (baseline control)",
+    "is_evaluable": false,
+    "intended_ref": "",
+    "transcript": "It's all over.",
+    "duration_s": 0.241,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.72,
+        "end": 1.72,
+        "text": " It's all over."
+      }
+    ],
+    "wer": null,
+    "cer": null
+  }
+]

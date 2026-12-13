@@ -27,6 +27,8 @@ from core.ocr import TesseractOCR
 from agents.vision_agent import VisionAgent
 from core.intent_router import IntentRouter, Intent
 from core.orchestrator import Orchestrator, _clean_for_speech
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager, SoundManager, BotStates
 
 
@@ -233,6 +235,7 @@ def run_all_tests():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=on_tts,
     )
 
@@ -311,7 +314,7 @@ def run_all_tests():
     tts_outputs.clear()
     broken_cam = BrokenCamera()
     agent_4a = VisionAgent(camera=broken_cam, vision_model=vision_model, ocr=ocr)
-    orch_4a = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4a, tts_enqueue_callback=on_tts)
+    orch_4a = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4a, memory_manager=MemoryManager(MockMemoryStore()), tts_enqueue_callback=on_tts)
     orch_4a.handle_request("What do you see?")
     res_4a = " ".join(tts_outputs)
     print(f"  Spoken Output: '{res_4a}'")
@@ -333,7 +336,7 @@ def run_all_tests():
     tts_outputs.clear()
     broken_model = BrokenVisionModel()
     agent_4c = VisionAgent(camera=camera, vision_model=broken_model, ocr=ocr)
-    orch_4c = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4c, tts_enqueue_callback=on_tts)
+    orch_4c = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4c, memory_manager=MemoryManager(MockMemoryStore()), tts_enqueue_callback=on_tts)
     orch_4c.handle_request("What do you see?")
     res_4c = " ".join(tts_outputs)
     print(f"  Spoken Output: '{res_4c}'")
@@ -345,7 +348,7 @@ def run_all_tests():
     tts_outputs.clear()
     empty_model = EmptyVisionModel()
     agent_4d = VisionAgent(camera=camera, vision_model=empty_model, ocr=ocr)
-    orch_4d = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4d, tts_enqueue_callback=on_tts)
+    orch_4d = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4d, memory_manager=MemoryManager(MockMemoryStore()), tts_enqueue_callback=on_tts)
     orch_4d.handle_request("What do you see?")
     res_4d = " ".join(tts_outputs)
     print(f"  Spoken Output: '{res_4d}'")
@@ -357,7 +360,7 @@ def run_all_tests():
     tts_outputs.clear()
     cap_fail_cam = CaptureFailingCamera()
     agent_4e = VisionAgent(camera=cap_fail_cam, vision_model=vision_model, ocr=ocr)
-    orch_4e = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4e, tts_enqueue_callback=on_tts)
+    orch_4e = Orchestrator(state_manager=state_mgr, llm_manager=None, system_prompt="", intent_router=intent_router, vision_agent=agent_4e, memory_manager=MemoryManager(MockMemoryStore()), tts_enqueue_callback=on_tts)
     orch_4e.handle_request("What do you see?")
     res_4e = " ".join(tts_outputs)
     print(f"  Spoken Output: '{res_4e}'")

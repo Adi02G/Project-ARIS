@@ -438,5 +438,182 @@ class TestPrivacyPerformanceMetrics(unittest.TestCase):
         self.assertLess(reject_ms, 5.0)
 
 
+from core.state_manager import SoundManager as _BaseSoundManager
+
+
+class _SilentSoundManager(_BaseSoundManager):
+    def play_sound(self, file_path): pass
+    def start_thinking_sound_loop(self): pass
+    def stop_thinking_sound_loop(self): pass
+
+
+class _CapturingLLM:
+    def __init__(self, reply_text: str = "Understood."):
+        self.text_model = "gemma3:1b"
+        self.vision_model = "moondream"
+        self.reply_text = reply_text
+        self.captured_prompts = []
+
+    def chat(self, messages, model=None, options=None):
+        self.captured_prompts.append(messages)
+        return self.reply_text
+
+    def chat_stream(self, messages, model=None, options=None):
+        self.captured_prompts.append(messages)
+        yield {"message": {"content": self.reply_text}}
+
+
+class TestStageAPrivacyConversationIsolation(unittest.TestCase):
+    """Stage A Step 1 tests: sensitive content must never enter SQLite conversations or LLM context."""
+
+    def setUp(self):
+        import tempfile
+        from core.intent_router import IntentRouter
+        from core.orchestrator import Orchestrator
+        from core.state_manager import StateManager
+        from memory.memory_manager import MemoryManager
+        from memory.sqlite_memory import SQLiteMemoryStore
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "stage_a_privacy.db")
+        self.store = SQLiteMemoryStore(db_path=self.db_path)
+        self.manager = MemoryManager(self.store)
+        self.llm = _CapturingLLM()
+        self.spoken = []
+        self.orch = Orchestrator(
+            state_manager=StateManager(_SilentSoundManager()),
+            llm_manager=self.llm,
+            system_prompt="You are ARIS.",
+            intent_router=IntentRouter(),
+            tts_enqueue_callback=lambda t: self.spoken.append(t),
+            memory_manager=self.manager,
+        )
+
+    def tearDown(self):
+        self.orch.close()
+        self.tmp_dir.cleanup()
+
+    def _raw_db_rows(self):
+        import sqlite3
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conv_rows = conn.execute(
+                "SELECT user_message, assistant_message FROM conversations"
+            ).fetchall()
+            mem_rows = conn.execute(
+                "SELECT category, key, value FROM memories"
+            ).fetchall()
+            return conv_rows, mem_rows
+        finally:
+            conn.close()
+
+    def test_rejected_memory_save_never_enters_conversations_or_prompt(self):
+        secret = "superSecretPassword99!"
+        utterance = f"Remember my password is {secret}"
+        self.orch.handle_request(utterance)
+
+        self.assertTrue(len(self.spoken) >= 1)
+        self.assertIn("can't save passwords", self.spoken[-1].lower())
+        self.assertNotIn(secret, self.spoken[-1])
+
+        self.assertEqual(len(self.manager.list_memories()), 0)
+        self.assertEqual(len(self.manager.get_recent_conversation(limit=20)), 0)
+        conv_rows, mem_rows = self._raw_db_rows()
+        self.assertEqual(len(conv_rows), 0)
+        self.assertEqual(len(mem_rows), 0)
+
+        # Subsequent innocent request must receive zero trace of rejected utterance
+        self.llm.captured_prompts.clear()
+        self.orch.handle_request("What is a binary tree?")
+        self.assertTrue(len(self.llm.captured_prompts) >= 1)
+        serialized = str(self.llm.captured_prompts[-1])
+        self.assertNotIn(secret, serialized)
+        self.assertNotIn("Remember my password", serialized)
+
+    def test_passive_sensitive_user_statements_blocked_across_categories(self):
+        cases = [
+            ("My password for GitHub is gitPass_9981!", "gitPass_9981!"),
+            ("Here is my passphrase: correct-horse-battery-staple", "correct-horse-battery-staple"),
+            ("Use API key sk-live-9876543210abcdef1234", "sk-live-9876543210abcdef1234"),
+            ("My GitHub token is ghp_1234567890abcdefghijklmnop", "ghp_1234567890abcdefghijklmnop"),
+            ("AWS access key AKIAIOSFODNN7EXAMPLE12", "AKIAIOSFODNN7EXAMPLE12"),
+            ("My API key is my_key_123456", "my_key_123456"),
+            ("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0In0", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"),
+            ("My PIN is 4829", "4829"),
+            ("ATM PIN number is 9012", "9012"),
+            ("My card 4111 1111 1111 1111 expires 12/28", "4111 1111 1111 1111"),
+            ("The CVV is 742", "742"),
+            ("My Aadhaar is 1234 5678 9012", "1234 5678 9012"),
+            ("Aadhaar 1234-5678-9012", "1234-5678-9012"),
+            ("My Aadhaar number is 123456789012", "123456789012"),
+            ("My PAN is ABCDE1234F", "ABCDE1234F"),
+            ("my pan card is abcde1234f", "abcde1234f"),
+        ]
+        for msg, leaked_token in cases:
+            # 1. Privacy guard validates raw text directly
+            ok, reason = MemoryPrivacyGuard().validate_text(msg)
+            self.assertFalse(ok, f"Expected privacy block for input: {msg}")
+            self.assertTrue(len(reason) > 0)
+
+            # 2. MemoryManager rejects turn and exception does not echo secret
+            with self.assertRaises(PrivacyViolationError) as ctx:
+                self.manager.record_conversation_turn(msg, "Noted.")
+            self.assertNotIn(leaked_token, str(ctx.exception))
+
+            # 3. Orchestrator passive flow never persists sensitive user message
+            self.llm.captured_prompts.clear()
+            self.orch.handle_request(msg)
+            conv_rows, _ = self._raw_db_rows()
+            joined_db = " ".join(f"{u} {a}" for u, a in conv_rows)
+            self.assertNotIn(leaked_token, joined_db, f"Secret leaked to DB for: {msg}")
+
+            # 4. Subsequent build_context never carries secret
+            context_str = self.manager.build_context(include_conversation=True, include_memories=True)
+            self.assertNotIn(leaked_token, context_str)
+
+    def test_sensitive_assistant_response_also_blocked_from_sqlite(self):
+        secret_reply = "Your temporary API key is sk-live-9999888877776666."
+        with self.assertRaises(PrivacyViolationError) as ctx:
+            self.manager.record_conversation_turn("Check config status", secret_reply)
+        self.assertNotIn("sk-live-9999888877776666", str(ctx.exception))
+
+        self.llm.reply_text = secret_reply
+        self.orch.handle_request("Tell me the status")
+        conv_rows, _ = self._raw_db_rows()
+        self.assertEqual(len(conv_rows), 0)
+
+    def test_defense_in_depth_filters_legacy_sensitive_rows_and_preserves_benign_prose(self):
+        benign_turns = [
+            ("Hello ARIS", "Hi, how can I help?"),
+            ("I have a bank account", "Okay."),
+            ("My password manager is open source", "Good choice."),
+            ("An API key is used for auth", "Yes, that's standard."),
+        ]
+        for u, a in benign_turns:
+            ok_u, reason_u = MemoryPrivacyGuard().validate_text(u)
+            self.assertTrue(ok_u, f"False positive on benign utterance '{u}': {reason_u}")
+            self.manager.record_conversation_turn(u, a)
+
+        # Simulate pre-existing / bypassed sensitive rows directly in SQLite
+        from memory.memory_interface import ConversationTurn
+        self.store.save_conversation_turn(
+            ConversationTurn(user_message="My GitHub password is leak_user_pass_123", assistant_message="Okay.")
+        )
+        self.store.save_conversation_turn(
+            ConversationTurn(user_message="Show my id", assistant_message="Your PAN is ABCDE1234F.")
+        )
+
+        ctx = self.manager.build_context(
+            include_conversation=True,
+            include_memories=True,
+            conversation_limit=20,
+        )
+        self.assertNotIn("leak_user_pass_123", ctx)
+        self.assertNotIn("ABCDE1234F", ctx)
+        self.assertIn("I have a bank account", ctx)
+        self.assertIn("My password manager is open source", ctx)
+        self.assertIn("An API key is used for auth", ctx)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,8 @@ from core.state_manager import StateManager, SoundManager
 from core.llm_manager import LLMManager
 from core.intent_router import IntentRouter
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from agent import SYSTEM_PROMPT
 
 sound_mgr = SoundManager()
@@ -24,6 +26,7 @@ orchestrator = Orchestrator(
     llm_manager=llm_mgr,
     system_prompt=SYSTEM_PROMPT,
     intent_router=intent_router,
+    memory_manager=MemoryManager(MockMemoryStore()),
     tts_enqueue_callback=fake_tts,
     stream_text_callback=lambda t, newline=True: None,
 )

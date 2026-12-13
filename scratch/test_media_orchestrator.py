@@ -28,6 +28,8 @@ from core.state_manager import StateManager, SoundManager
 from core.llm_manager import LLMManager
 from core.intent_router import IntentRouter, Intent
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from agents.media_agent import MediaAgent, MediaAgentResponse
 from tools.media_player import MockMediaPlayer, MediaState
 from tools.media_search import MockMediaSearch, MediaResult
@@ -116,6 +118,7 @@ def run_tests():
         vision_agent=tracking_vision,
         media_agent=tracking_media,
         internet_agent=tracking_internet,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
     )
 
@@ -229,6 +232,7 @@ def run_tests():
         system_prompt="ARIS test prompt",
         intent_router=intent_router,
         media_agent=None,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
     )
     spoken_messages.clear()

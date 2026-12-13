@@ -23,6 +23,8 @@ if PROJECT_ROOT not in sys.path:
 
 from agents.audio_agent import AudioAgent
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager, BotStates
 from core.llm_manager import LLMManager
 from core.intent_router import IntentRouter
@@ -84,6 +86,7 @@ def init_components():
             "If no tool is needed, just reply normally without invoking tools."
         ),
         intent_router=intent_router,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=on_tts,
     )
 

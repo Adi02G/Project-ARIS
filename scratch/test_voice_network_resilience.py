@@ -19,6 +19,8 @@ if PROJECT_ROOT not in sys.path:
 
 from core.intent_router import IntentRouter, IntentResult
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from tools.media_player import SystemMediaPlayer, MediaState
 from tools.media_search import MediaSearchInterface, MediaResult
 from tools.media_resolver import MediaResolverInterface
@@ -124,6 +126,7 @@ def test_voice_network_resilience():
         system_prompt="",
         intent_router=intent_router,
         media_agent=media_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=mock_tts_speak,
     )
 

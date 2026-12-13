@@ -27,6 +27,8 @@ from agents.media_agent import MediaAgent, MediaAgentResponse
 from core.intent_router import Intent, IntentRouter
 from core.llm_manager import LLMManager
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import SoundManager, StateManager
 from tools.media_player import MediaPlayerInterface, MediaState, MockMediaPlayer
 from tools.media_search import MediaResult, MediaSearchInterface, MockMediaSearch
@@ -142,6 +144,7 @@ def test_media_orchestrator_robustness_suite():
         vision_agent=vision_mock,
         media_agent=failing_search_agent,
         internet_agent=internet_mock,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
         stream_text_callback=fake_stream,
     )
@@ -165,6 +168,7 @@ def test_media_orchestrator_robustness_suite():
         vision_agent=vision_mock,
         media_agent=failing_player_agent,
         internet_agent=internet_mock,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
         stream_text_callback=fake_stream,
     )
@@ -187,6 +191,7 @@ def test_media_orchestrator_robustness_suite():
         vision_agent=vision_mock,
         media_agent=None,
         internet_agent=internet_mock,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
         stream_text_callback=fake_stream,
     )
@@ -212,6 +217,7 @@ def test_media_orchestrator_robustness_suite():
         vision_agent=vision_mock,
         media_agent=healthy_media_agent,
         internet_agent=internet_mock,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
         stream_text_callback=fake_stream,
     )

@@ -21,6 +21,8 @@ if PROJECT_ROOT not in sys.path:
 
 from core.intent_router import Intent, IntentRouter
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager, SoundManager
 from agents.internet_agent import InternetAgent
 from tools.web_search import WebSearchTool
@@ -198,6 +200,7 @@ class TestLiveRoutingDispatch(unittest.TestCase):
             media_agent=self.media_agent,
             vision_agent=self.vision_agent,
             intent_router=self.router,
+            memory_manager=MemoryManager(MockMemoryStore()),
             tts_enqueue_callback=lambda text: self.spoken.append(text),
         )
 

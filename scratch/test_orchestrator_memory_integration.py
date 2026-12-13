@@ -22,12 +22,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core.state_manager import StateManager
+from core.state_manager import StateManager, SilentSoundManager
 from core.llm_manager import BaseLLMBackend, LLMManager
 from core.intent_router import IntentRouter, Intent, IntentResult
 from core.orchestrator import Orchestrator
@@ -102,7 +103,7 @@ class TestOrchestratorMemoryIntegration(unittest.TestCase):
     """Integration test suite for Orchestrator and MemoryManager."""
 
     def setUp(self):
-        self.state_manager = StateManager()
+        self.state_manager = StateManager(SilentSoundManager())
         self.llm_backend = MockLLMBackend()
         self.llm_manager = LLMManager(backend=self.llm_backend)
         self.tts_calls = []
@@ -141,10 +142,17 @@ class TestOrchestratorMemoryIntegration(unittest.TestCase):
         finally:
             sqlite_store.close()
 
-        # 3. Default (no memory_manager supplied)
-        orch_default = self._create_orchestrator(memory_manager=None)
-        self.assertIsNotNone(orch_default.memory_manager)
-        self.assertIsInstance(orch_default.memory_manager, MemoryManager)
+        # 3. Default (no memory_manager supplied) isolated via temp ARIS_DB_PATH
+        with tempfile.TemporaryDirectory(prefix="aris_default_orch_") as tmpdir:
+            temp_db = os.path.join(tmpdir, "default_test.db")
+            with patch.dict(os.environ, {"ARIS_DB_PATH": temp_db}):
+                orch_default = self._create_orchestrator(memory_manager=None)
+                try:
+                    self.assertIsNotNone(orch_default.memory_manager)
+                    self.assertIsInstance(orch_default.memory_manager, MemoryManager)
+                    self.assertEqual(str(orch_default.memory_manager.store.db_path), temp_db)
+                finally:
+                    orch_default.close()
 
     def test_first_conversational_request_and_symmetric_turn(self):
         """Verify processing a user request records exactly one complete, symmetric turn."""
@@ -349,6 +357,79 @@ class TestOrchestratorMemoryIntegration(unittest.TestCase):
 
         orch.handle_request("please stop the music")
         self.assertIn("Music stopped.", self.tts_calls)
+        turns = mem_mgr.get_recent_conversation()
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0].user_message, "please stop the music")
+        self.assertEqual(turns[0].assistant_message, "Music stopped.")
+        orch.close()
+
+    def test_vision_media_and_fallback_paths_record_turns_cleanly(self):
+        """Stage A Step 3: Vision, Media, Search fallback, and Action fallback paths record exactly one turn cleanly."""
+        mock_store = MockMemoryStore()
+        mem_mgr = MemoryManager(mock_store)
+
+        player = MockMediaPlayer()
+        search = MockMediaSearch()
+        media_agent = MediaAgent(media_search=search, media_player=player)
+        vision_agent = VisionAgent(camera=MockCamera(), vision_model=MockVisionModel())
+
+        from agents.internet_agent import InternetAgent
+        offline_net = InternetAgent()
+        offline_net.is_connected = lambda **kwargs: False
+
+        orch = Orchestrator(
+            state_manager=self.state_manager,
+            llm_manager=self.llm_manager,
+            system_prompt="ARIS",
+            internet_agent=offline_net,
+            media_agent=media_agent,
+            vision_agent=vision_agent,
+            memory_manager=mem_mgr,
+            tts_enqueue_callback=self._tts_callback,
+        )
+
+        # 1. Media play & control paths record turns without creating false music_preference facts
+        orch.handle_request("Play I love rock music")
+        time.sleep(0.05)
+        self.assertEqual(len(mem_mgr.get_recent_conversation()), 1)
+        self.assertEqual(len(mem_mgr.list_memories()), 0, "Media song title must not trigger FactExtractor")
+
+        # 2. Vision path records turn (with isolated temp capture path or existing MockCamera check)
+        orch_no_vis = self._create_orchestrator(memory_manager=mem_mgr)
+        orch_no_vis.handle_request("What do you see?")
+        turns = mem_mgr.get_recent_conversation()
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[-1].assistant_message, "My vision system is not currently configured.")
+
+        # 3. Vision with mock VisionAgent (analyze_image path via img_path)
+        mock_img = os.path.join(tempfile.gettempdir(), "aris_stage_a_test_img.png")
+        with open(mock_img, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+        try:
+            orch.handle_request("Describe this photo", img_path=mock_img)
+            turns = mem_mgr.get_recent_conversation()
+            self.assertEqual(len(turns), 3)
+            self.assertEqual(turns[-1].user_message, "Describe this photo")
+            self.assertEqual(turns[-1].assistant_message, "I see a blue test object.")
+        finally:
+            if os.path.exists(mock_img):
+                os.remove(mock_img)
+
+        # 4. Offline web search fallback records turn
+        orch.handle_request("Search for robotics news")
+        turns = mem_mgr.get_recent_conversation()
+        self.assertEqual(len(turns), 4)
+        self.assertEqual(turns[-1].assistant_message, "I cannot search the web because I am offline.")
+
+        # 5. LLM action fallback path (CHAT_FALLBACK / INVALID_ACTION) records exactly once
+        self.llm_backend.canned_response = '{"action": "unknown_fake_tool", "value": "x"}'
+        orch.handle_request("Do something unknown")
+        turns = mem_mgr.get_recent_conversation()
+        self.assertEqual(len(turns), 5)
+        self.assertEqual(turns[-1].assistant_message, "I am not sure how to do that.")
+
+        orch_no_vis.close()
+        orch.close()
 
     def test_performance_overhead_benchmark(self):
         """Benchmark overhead of context retrieval and turn recording relative to mock LLM."""

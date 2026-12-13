@@ -1,0 +1,176 @@
+{
+  "timestamp": "2026-10-22 00:15:25",
+  "environment": {
+    "python": "3.13.5 (tags/v3.13.5:6cb20a2, Jun 11 2025, 16:15:46) [MSC v.1943 64 bit (AMD64)]",
+    "faster_whisper": "1.2.1",
+    "ctranslate2": "4.8.2",
+    "numpy": "2.5.2",
+    "cpu_count": 16
+  },
+  "fixture": {
+    "valid": true,
+    "path": "input.wav",
+    "channels": 1,
+    "sampwidth": 2,
+    "framerate": 44100,
+    "nframes": 216090,
+    "duration_s": 4.9
+  },
+  "initial_memory": {
+    "avail_ram_mb": 994.32,
+    "total_ram_mb": 16068.7,
+    "avail_commit_mb": 2699.82,
+    "total_commit_mb": 31636.79,
+    "memory_load_pct": 93.0
+  },
+  "tests": [
+    {
+      "id": "TEST_1",
+      "name": "Main Thread Baseline",
+      "mode": "main_thread",
+      "cpu_threads": 4,
+      "description": "Evaluate WhisperModel loading and transcription on the main thread with default 4 threads.",
+      "result": {
+        "mode": "main_thread",
+        "cpu_threads": 4,
+        "wav_path": "input.wav",
+        "mem_before": {
+          "avail_ram_mb": 980.41,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 2682.14,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 93.0
+        },
+        "mem_after": {
+          "avail_ram_mb": 885.64,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 1377.2,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 94.0
+        },
+        "init_success": true,
+        "init_time_s": 1.9769,
+        "transcribe_success": true,
+        "transcribe_time_s": 1.2496,
+        "transcribed_text": "Who is the chief minister of Karnataka?",
+        "error_type": null,
+        "error_message": null,
+        "traceback": null,
+        "subprocess_returncode": 0,
+        "subprocess_stderr": null
+      }
+    },
+    {
+      "id": "TEST_2",
+      "name": "Worker Thread Context",
+      "mode": "worker_thread",
+      "cpu_threads": 4,
+      "description": "Evaluate WhisperModel loading inside a background threading.Thread matching ARIS worker architecture.",
+      "result": {
+        "mode": "worker_thread",
+        "cpu_threads": 4,
+        "wav_path": "input.wav",
+        "mem_before": {
+          "avail_ram_mb": 1034.13,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 2744.8,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 93.0
+        },
+        "mem_after": {
+          "avail_ram_mb": 888.53,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 1361.88,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 94.0
+        },
+        "init_success": true,
+        "init_time_s": 1.5726,
+        "transcribe_success": true,
+        "transcribe_time_s": 0.8109,
+        "transcribed_text": "Who is the chief minister of Karnataka?",
+        "error_type": null,
+        "error_message": null,
+        "traceback": null,
+        "subprocess_returncode": 0,
+        "subprocess_stderr": null
+      }
+    },
+    {
+      "id": "TEST_3",
+      "name": "Single Core Threading (cpu_threads=1)",
+      "mode": "main_thread",
+      "cpu_threads": 1,
+      "description": "Evaluate WhisperModel with minimal thread pool to check multi-thread memory contention.",
+      "result": {
+        "mode": "main_thread",
+        "cpu_threads": 1,
+        "wav_path": "input.wav",
+        "mem_before": {
+          "avail_ram_mb": 1027.25,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 2745.89,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 93.0
+        },
+        "mem_after": {
+          "avail_ram_mb": 894.94,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 1426.07,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 94.0
+        },
+        "init_success": true,
+        "init_time_s": 1.7537,
+        "transcribe_success": true,
+        "transcribe_time_s": 0.9747,
+        "transcribed_text": "Who is the chief minister of Karnataka?",
+        "error_type": null,
+        "error_message": null,
+        "traceback": null,
+        "subprocess_returncode": 0,
+        "subprocess_stderr": null
+      }
+    },
+    {
+      "id": "TEST_4",
+      "name": "Quad Core Threading (cpu_threads=4)",
+      "mode": "main_thread",
+      "cpu_threads": 4,
+      "description": "Evaluate WhisperModel in fresh subprocess with 4 CPU threads for comparison against single core.",
+      "result": {
+        "mode": "main_thread",
+        "cpu_threads": 4,
+        "wav_path": "input.wav",
+        "mem_before": {
+          "avail_ram_mb": 1040.51,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 2754.21,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 93.0
+        },
+        "mem_after": {
+          "avail_ram_mb": 900.3,
+          "total_ram_mb": 16068.7,
+          "avail_commit_mb": 1373.52,
+          "total_commit_mb": 31636.79,
+          "memory_load_pct": 94.0
+        },
+        "init_success": true,
+        "init_time_s": 1.6877,
+        "transcribe_success": true,
+        "transcribe_time_s": 0.6823,
+        "transcribed_text": "Who is the chief minister of Karnataka?",
+        "error_type": null,
+        "error_message": null,
+        "traceback": null,
+        "subprocess_returncode": 0,
+        "subprocess_stderr": null
+      }
+    }
+  ],
+  "ollama_test": {
+    "executed": false,
+    "reason": "Commit charge (689.6 MB) or RAM (464.7 MB) dropped below safety threshold"
+  }
+}

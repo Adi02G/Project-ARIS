@@ -40,6 +40,8 @@ if PROJECT_ROOT not in sys.path:
 import core.orchestrator
 from agents.media_agent import MediaAgent, MediaAgentResponse
 from core.intent_router import Intent, IntentRouter
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.llm_manager import LLMManager
 from core.orchestrator import (
     ALLOWED_MEDIA_CONTROL_SUFFIXES,
@@ -145,6 +147,7 @@ def run_tests():
         system_prompt="ARIS Prompt",
         intent_router=intent_router,
         media_agent=None,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
     )
 
@@ -315,6 +318,7 @@ def run_tests():
         system_prompt="ARIS Prompt",
         intent_router=intent_router,
         media_agent=tracking_media,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
     )
     spoken_messages.clear()
@@ -343,6 +347,7 @@ def run_tests():
         system_prompt="ARIS Prompt",
         intent_router=intent_router,
         media_agent=real_media_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=fake_tts,
     )
     spoken_messages.clear()

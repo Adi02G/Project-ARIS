@@ -26,6 +26,8 @@ from agents.media_agent import MediaAgent
 from core.intent_router import IntentRouter
 from core.llm_manager import LLMManager
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import SoundManager, StateManager
 from tools.media_player import MediaPlayerInterface, MediaState, SystemMediaPlayer
 from tools.media_search import MediaResult, MediaSearchInterface, MockMediaSearch
@@ -106,6 +108,7 @@ def main():
         system_prompt=SYSTEM_PROMPT,
         intent_router=intent_router,
         media_agent=media_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_callback,
     )
 
@@ -301,7 +304,8 @@ def main():
             system_prompt=SYSTEM_PROMPT,
             intent_router=intent_router,
             media_agent=rec_agent,
-            tts_enqueue_callback=tts_callback,
+            memory_manager=MemoryManager(MockMemoryStore()),
+        tts_enqueue_callback=tts_callback,
         )
 
         spoken_tts.clear()
@@ -353,7 +357,8 @@ def main():
             system_prompt=SYSTEM_PROMPT,
             intent_router=intent_router,
             media_agent=player_fail_agent,
-            tts_enqueue_callback=tts_callback,
+            memory_manager=MemoryManager(MockMemoryStore()),
+        tts_enqueue_callback=tts_callback,
         )
 
         spoken_tts.clear()
@@ -387,7 +392,8 @@ def main():
             system_prompt=SYSTEM_PROMPT,
             intent_router=intent_router,
             media_agent=stable_agent,
-            tts_enqueue_callback=tts_callback,
+            memory_manager=MemoryManager(MockMemoryStore()),
+        tts_enqueue_callback=tts_callback,
         )
 
         sequence = [

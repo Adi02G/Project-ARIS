@@ -1,0 +1,154 @@
+[
+  {
+    "filename": "cat1_karnataka_cm_1.wav",
+    "category": "QUIET_DIAGNOSTIC",
+    "spoken_ref": null,
+    "condition_a_thresh_0_50": {
+      "transcript": "Put in there, you learn my message.",
+      "duration_s": 0.468,
+      "num_segments": 1,
+      "wer": null,
+      "cer": null
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "Put in there, you learn my message.",
+      "duration_s": 0.253,
+      "num_segments": 1,
+      "wer": null,
+      "cer": null
+    }
+  },
+  {
+    "filename": "cat1_karnataka_cm_2.wav",
+    "category": "QUIET_DIAGNOSTIC",
+    "spoken_ref": null,
+    "condition_a_thresh_0_50": {
+      "transcript": "",
+      "duration_s": 0.034,
+      "num_segments": 0,
+      "wer": null,
+      "cer": null
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "",
+      "duration_s": 0.026,
+      "num_segments": 0,
+      "wer": null,
+      "cer": null
+    }
+  },
+  {
+    "filename": "cat2_api_design.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "How should the frontend communicate with the API?",
+    "condition_a_thresh_0_50": {
+      "transcript": "How should I front-end communicate with the API?",
+      "duration_s": 0.269,
+      "num_segments": 1,
+      "wer": 0.125,
+      "cer": 0.0625
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "How should I front-end communicate with the API?",
+      "duration_s": 0.263,
+      "num_segments": 1,
+      "wer": 0.125,
+      "cer": 0.0625
+    }
+  },
+  {
+    "filename": "cat2_bengaluru_weather.wav",
+    "category": "VALID_SPOKEN (LABEL_MISMATCH)",
+    "spoken_ref": "Who is the chief minister of Karnataka?",
+    "condition_a_thresh_0_50": {
+      "transcript": "Who is the Chief Minister of Karnataka?",
+      "duration_s": 0.253,
+      "num_segments": 1,
+      "wer": 0.0,
+      "cer": 0.0
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "Who is the Chief Minister of Karnataka?",
+      "duration_s": 0.256,
+      "num_segments": 1,
+      "wer": 0.0,
+      "cer": 0.0
+    }
+  },
+  {
+    "filename": "cat2_biology_dev.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "What is the latest development in biology?",
+    "condition_a_thresh_0_50": {
+      "transcript": "What is the latest development in biology?",
+      "duration_s": 0.262,
+      "num_segments": 1,
+      "wer": 0.0,
+      "cer": 0.0
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "What is the latest development in biology?",
+      "duration_s": 0.256,
+      "num_segments": 1,
+      "wer": 0.0,
+      "cer": 0.0
+    }
+  },
+  {
+    "filename": "cat2_north_dakota_gov.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "Who is the governor of North Dakota?",
+    "condition_a_thresh_0_50": {
+      "transcript": "Who is the governor of North Dakota?",
+      "duration_s": 0.243,
+      "num_segments": 1,
+      "wer": 0.0,
+      "cer": 0.0
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "Who is the governor of North Dakota?",
+      "duration_s": 0.247,
+      "num_segments": 1,
+      "wer": 0.0,
+      "cer": 0.0
+    }
+  },
+  {
+    "filename": "cat3_unrelated_timer.wav",
+    "category": "VALID_SPOKEN",
+    "spoken_ref": "Set a timer for fifteen minutes and remind me to call John.",
+    "condition_a_thresh_0_50": {
+      "transcript": "Set the timer for the 15 minutes minute, 15 minutes and reminds me to call.",
+      "duration_s": 0.284,
+      "num_segments": 1,
+      "wer": 0.6667,
+      "cer": 0.5
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "Set the timer for the contents minute, 50 minutes and reminds me to call.",
+      "duration_s": 0.274,
+      "num_segments": 1,
+      "wer": 0.5833,
+      "cer": 0.4828
+    }
+  },
+  {
+    "filename": "cat4_ambient_silence.wav",
+    "category": "AMBIENT_SILENCE",
+    "spoken_ref": "",
+    "condition_a_thresh_0_50": {
+      "transcript": "It's all over.",
+      "duration_s": 0.256,
+      "num_segments": 1,
+      "wer": null,
+      "cer": null
+    },
+    "condition_b_thresh_0_70": {
+      "transcript": "We've fallen over.",
+      "duration_s": 0.25,
+      "num_segments": 1,
+      "wer": null,
+      "cer": null
+    }
+  }
+]

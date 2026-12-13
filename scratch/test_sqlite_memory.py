@@ -72,7 +72,7 @@ class TestDatabaseInitialization(unittest.TestCase):
             # Check schema version
             cursor.execute("SELECT MAX(version) FROM schema_version;")
             ver = cursor.fetchone()[0]
-            self.assertEqual(ver, 1)
+            self.assertEqual(ver, 2)
 
             conn.close()
         finally:

@@ -31,6 +31,8 @@ from agents.media_agent import MediaAgent
 from core.intent_router import Intent, IntentRouter
 from core.llm_manager import LLMManager
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import BotStates, SoundManager, StateManager
 from tools.media_player import MediaState, SystemMediaPlayer
 from tools.media_search import MediaResult, MockMediaSearch
@@ -81,6 +83,7 @@ def run_media_e2e_test():
         system_prompt=SYSTEM_PROMPT,
         intent_router=intent_router,
         media_agent=media_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=tts_callback,
     )
 

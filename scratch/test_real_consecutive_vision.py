@@ -18,6 +18,8 @@ from core.ocr import TesseractOCR
 from agents.vision_agent import VisionAgent
 from core.intent_router import IntentRouter
 from core.orchestrator import Orchestrator
+from memory.memory_manager import MemoryManager
+from memory.mock_memory import MockMemoryStore
 from core.state_manager import StateManager, SoundManager, BotStates
 from agents.audio_agent import AudioAgent
 
@@ -52,6 +54,7 @@ def run_real_consecutive_test():
         system_prompt="You are ARIS.",
         intent_router=intent_router,
         vision_agent=vision_agent,
+        memory_manager=MemoryManager(MockMemoryStore()),
         tts_enqueue_callback=on_tts,
     )
 

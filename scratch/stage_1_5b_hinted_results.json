@@ -1,0 +1,156 @@
+[
+  {
+    "filename": "cat1_karnataka_cm_1.wav",
+    "ref_status": "QUIET_DIAGNOSTIC (no speech spoken)",
+    "is_evaluable": false,
+    "intended_plan_label": "Who is the chief minister of Karnataka?",
+    "spoken_ref": null,
+    "mismatch_note": null,
+    "transcript": "Put in there, you learn my message.",
+    "duration_s": 0.407,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.4,
+        "end": 3.34,
+        "text": " Put in there, you learn my message."
+      }
+    ],
+    "wer": null,
+    "cer": null
+  },
+  {
+    "filename": "cat1_karnataka_cm_2.wav",
+    "ref_status": "QUIET_DIAGNOSTIC (no speech spoken)",
+    "is_evaluable": false,
+    "intended_plan_label": "Tell me about the Chief Minister of Karnataka and the state government.",
+    "spoken_ref": null,
+    "mismatch_note": null,
+    "transcript": "",
+    "duration_s": 0.027,
+    "num_segments": 0,
+    "segments": [],
+    "wer": null,
+    "cer": null
+  },
+  {
+    "filename": "cat2_api_design.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_plan_label": "How should the frontend communicate with the API?",
+    "spoken_ref": "How should the frontend communicate with the API?",
+    "mismatch_note": null,
+    "transcript": "How should I front-end communicate with the API?",
+    "duration_s": 0.272,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.11,
+        "end": 6.99,
+        "text": " How should I front-end communicate with the API?"
+      }
+    ],
+    "wer": 0.125,
+    "cer": 0.0625
+  },
+  {
+    "filename": "cat2_bengaluru_weather.wav",
+    "ref_status": "VALID_SPOKEN (LABEL_MISMATCH)",
+    "is_evaluable": true,
+    "intended_plan_label": "What is the current weather forecast for Bengaluru?",
+    "spoken_ref": "Who is the chief minister of Karnataka?",
+    "mismatch_note": "Operator confirmed speaking 'Who is the chief minister of Karnataka?' during this recording, not the Bengaluru weather prompt. Scored against actually spoken words.",
+    "transcript": "Who is the Chief Minister of Karnataka?",
+    "duration_s": 0.254,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 2.7,
+        "end": 6.99,
+        "text": " Who is the Chief Minister of Karnataka?"
+      }
+    ],
+    "wer": 0.0,
+    "cer": 0.0
+  },
+  {
+    "filename": "cat2_biology_dev.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_plan_label": "What is the latest development in biology?",
+    "spoken_ref": "What is the latest development in biology?",
+    "mismatch_note": null,
+    "transcript": "What is the latest development in biology?",
+    "duration_s": 0.254,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 4.68,
+        "text": " What is the latest development in biology?"
+      }
+    ],
+    "wer": 0.0,
+    "cer": 0.0
+  },
+  {
+    "filename": "cat2_north_dakota_gov.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_plan_label": "Who is the governor of North Dakota?",
+    "spoken_ref": "Who is the governor of North Dakota?",
+    "mismatch_note": null,
+    "transcript": "Who is the governor of North Dakota?",
+    "duration_s": 0.249,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 3.24,
+        "text": " Who is the governor of North Dakota?"
+      }
+    ],
+    "wer": 0.0,
+    "cer": 0.0
+  },
+  {
+    "filename": "cat3_unrelated_timer.wav",
+    "ref_status": "VALID_SPOKEN",
+    "is_evaluable": true,
+    "intended_plan_label": "Set a timer for fifteen minutes and remind me to call John.",
+    "spoken_ref": "Set a timer for fifteen minutes and remind me to call John.",
+    "mismatch_note": null,
+    "transcript": "Set the timer for the 15 minutes minute, 15 minutes and reminds me to call.",
+    "duration_s": 0.32,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 7.0,
+        "text": " Set the timer for the 15 minutes minute, 15 minutes and reminds me to call."
+      }
+    ],
+    "wer": 0.6667,
+    "cer": 0.5
+  },
+  {
+    "filename": "cat4_ambient_silence.wav",
+    "ref_status": "AMBIENT_SILENCE (baseline control)",
+    "is_evaluable": false,
+    "intended_plan_label": "",
+    "spoken_ref": "",
+    "mismatch_note": null,
+    "transcript": "It's all over.",
+    "duration_s": 0.241,
+    "num_segments": 1,
+    "segments": [
+      {
+        "start": 0.72,
+        "end": 2.0,
+        "text": " It's all over."
+      }
+    ],
+    "wer": null,
+    "cer": null
+  }
+]

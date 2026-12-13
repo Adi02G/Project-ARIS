@@ -2,8 +2,8 @@
 
 > **ARIS**: Artificial Responsive Intelligence System  
 > **Philosophy**: Local by Default, Internet When Necessary  
-> **Target Hardware**: Raspberry Pi 5 (Development: PC/Laptop)  
-> **Specification Reference**: Master Project Specification v1.0  
+> **Target Architecture**: Laptop Host (Gemma, Faster-Whisper, Piper, Memory, Orchestration) + ESP32-S3 (Wi-Fi Audio/Camera) + ESP32-WROOM (Sensor Events)  
+> **Specification Reference**: Master Project Specification v1.0 & ARIS 2.0 Distributed Plan  
 
 ---
 
@@ -13,10 +13,10 @@
 
 | Attribute | Status / Value |
 | :--- | :--- |
-| **Current Phase** | **Phase 10 — Task Planning** |
-| **Overall Progress** | `[~] In Progress (Phase 9 Complete & Frozen -> Phase 10 Task Planning)` |
-| **Current Step** | Phase 10.2 — Task & Execution Foundation (COMPLETE) |
-| **Next Action** | Phase 10.3 — Deterministic Compound Decomposer & Tool Whitelist Registry (NEXT) |
+| **Current Phase** | **ARIS 2.0 Architecture — Headless Backend & Physical Client Integration** |
+| **Overall Progress** | `[~] In Progress (Milestone 1 REST API Recovery COMPLETE; Phases 1–9 Complete & Frozen; Phase 10.7 Complete)` |
+| **Current Step** | Milestone 1 — REST API Recovery (`server.py` Restored & Verified) (COMPLETE) |
+| **Next Action** | Milestone 2 — ESP32-S3 Wi-Fi Audio/Camera Client & ESP32-WROOM Sensor Event Integration (NEXT) |
 | **Active Blockers** | None |
 
 ### Status Key
@@ -114,22 +114,36 @@
   - [x] Phase 9.10: Final Memory System Sign-Off & Freeze (`reports/phase_9_10_memory_final_signoff.md`)
   - **Summary**: Complete dual-tier persistent SQLite memory system with bounded conversation window (10 turns), explicit natural memory commands, conservative automatic declarative fact extraction, centralized privacy firewall, and zero thread/connection leaks. Production code frozen.
 
-- [x] **Phase 10: Task Planning (CLOSED AT PHASE 10.5)**
+- [~] **Phase 10: Task Planning (IN PROGRESS)**
   - [x] Phase 10.1: Task Planning Architecture Audit (`reports/phase_10_1_task_planning_architecture_audit.md`)
   - [x] Phase 10.2: Task & Step Data Models, State Machine & Mock Handlers (`reports/phase_10_2_task_execution_foundation.md`)
   - [x] Phase 10.3: Deterministic Compound Decomposer & Tool Whitelist Registry (`reports/phase_10_3_deterministic_decomposer.md`)
   - [x] Phase 10.4: LLM-Assisted Planning & Strict Schema Validation (`reports/phase_10_4b_llm_assisted_planner.md`)
   - [x] Phase 10.5: Task Execution Engine & Dependency Pipeline (`reports/phase_10_5_task_execution_engine.md`)
-  - [-] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch — AUDITED, NOT IMPLEMENTED (`reports/phase_10_6_orchestrator_integration_audit.md`)
-  - [-] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption — DEFERRED / NOT IMPLEMENTED
-  - [-] Phase 10.8: Performance, Concurrency & Edge Profiling — DEFERRED / NOT IMPLEMENTED
-  - [-] Phase 10.9: Final Task Planning Sign-Off & Freeze — DEFERRED / CLOSED AT 10.5
-  - **Summary**: Phase 10 closed at Phase 10.5. Phases 10.1–10.5 constitute the committed, tested, unwired task-planning foundation, subject to existing recorded test evidence (209/209 tests PASS). Phase 10.6 was audited across three architectural rounds and concluded with verdict `C — BLOCKED BY EXISTING INTERFACES` (`MediaAgent.play_query()` second-search hazard, unbridged Search -> Play data contract, placeholder Vision -> Search query). Zero Orchestrator integration implemented; `core/orchestrator.py` remains 100% frozen. The next phase has not yet been selected.
+  - [x] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch — Stage 1: Real Handler Adapters & Orchestrator Integration (`task/real_handlers.py`, `core/orchestrator.py`, `scratch/test_real_handlers.py`, `scratch/test_orchestrator_task_integration.py`)
+  - [x] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption (`task/plan_executor.py`, `scratch/test_task_execution_engine.py`)
+  - [ ] Phase 10.8: Performance, Concurrency & Edge Profiling
+  - [ ] Phase 10.9: Final Task Planning Sign-Off & Freeze
+  - **Summary**: Task planning foundation (Phases 10.1–10.5) connected to ARIS real agents (`InternetAgent`, `MediaAgent`, `VisionAgent`) via `task/real_handlers.py` and integrated into `core/orchestrator.py` in Phase 10.6 Stage 1. Hardened in Phase 10.7 (`task/plan_executor.py`) with monotonic per-step timeouts, cooperative cancellation (`is_interrupted_func`), worker thread capacity caps (`abandoned_worker_cap`), pre-worker copy safety, and double-checked atomic result handoff. Pre-execution capability gating prevents side effects on missing agents, fail-fast boundary prevents fallback to legacy routing once execution commits, and topological sort determines final user responses with safe generic fallback. Disabled by default (`planner_enabled=False`). 88/88 task planning tests (49 execution engine, 21 real handlers, 18 orchestrator integration) and 224/224 regression suite tests passing.
 
-- [ ] **Phase 11: Raspberry Pi 5 Deployment & Optimization**
-  - [ ] OS and hardware peripheral configuration on Pi 5
-  - [ ] CPU and RAM profiling (Ollama + Moondream + Piper concurrency)
-  - [ ] End-to-end testing in headless and desktop modes
+- [-] **Phase 11: Raspberry Pi 5 Deployment & Optimization (CANCELLED)**
+  - [-] OS and hardware peripheral configuration on Pi 5 (Cancelled: superseded by Laptop Host + ESP32 distributed architecture)
+  - [-] CPU and RAM profiling (Ollama + Moondream + Piper concurrency) (Cancelled on Pi 5)
+  - [-] End-to-end testing in headless and desktop modes (Cancelled on Pi 5)
+
+- [~] **ARIS 2.0 Physical Client & Headless Server Architecture (IN PROGRESS)**
+  - **Architecture Decision**: Laptop serves as the dedicated offline-first AI host (Gemma, Faster-Whisper, Piper TTS, SQLite Memory, Orchestration). ESP32-S3 connects over Wi-Fi for camera capture and bidirectional audio; ESP32-WROOM reports physical sensor events.
+  - [x] **Milestone 1: REST API Recovery (`server.py` & `api/`) (COMPLETE)**
+    - [x] Restore missing root-level `server.py` headless FastAPI entry point (`create_app()`, `validate_network_binding()`, `initialize_headless_backends()`, `main()`)
+    - [x] Wire existing `api/routes.py` (`/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision`), `api/adapters.py`, and `api/schemas.py`
+    - [x] Enforce loopback binding (`127.0.0.1`) by default and require both `--lan` and `--api-key` / `ARIS_API_KEY` for LAN exposure
+    - [x] Verify `scratch/test_api_endpoints.py` (19/19 PASS), voice lifecycle suite (24/24 PASS), and live `/health` + CLI smoke tests (4/4 PASS)
+  - [ ] **Milestone 2: ESP32-S3 Wi-Fi Audio & Camera Client Integration (NEXT)**
+    - [ ] Connect ESP32-S3 Wi-Fi client to Laptop host endpoints (`/v1/transcribe`, `/v1/chat`, `/v1/synthesize`, `/v1/vision`)
+    - [ ] Verify LAN authentication (`--lan` + `X-ARIS-API-Key`), WAV audio round-trip, and camera frame upload end-to-end
+  - [ ] **Milestone 3: ESP32-WROOM Sensor Event Integration**
+    - [ ] Define and implement lightweight sensor event ingestion endpoint/protocol for ESP32-WROOM triggers
+    - [ ] Route incoming hardware sensor events safely into ARIS orchestration / state notification loop
 
 ---
 
@@ -142,12 +156,14 @@
 | **Speech-to-Text** | `faster-whisper` (`tiny.en`) | `agents/audio_agent.py` | `[x]` | Verified audio transcription with `tiny.en` model |
 | **Local LLM** | Ollama (`gemma3:1b`) | `core/llm_manager.py` | `[x]` | Pulled and verified offline local inference |
 | **Vision Model** | `moondream` (Ollama) | `core/llm_manager.py` | `[x]` | Pulled & verified with live webcam image analysis |
-| **Text-to-Speech** | `piper` (`en_GB-semaine-medium`) | `agents/audio_agent.py` | `[x]` | Synthesizes speech & streams via sounddevice RawOutputStream |
+| **Text-to-Speech** | `piper` (`en_GB-semaine-medium`) | `agents/audio_agent.py` | `[x]` | Synthesizes speech & streams via sounddevice RawOutputStream; stale progress timestamp lifecycle fixed |
+| **Headless REST API** | FastAPI, Uvicorn, Pydantic | `server.py`, `api/` | `[x]` | Restored `server.py`; `/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision` verified (19/19 PASS) |
 | **Face Animation** | Tkinter + PIL (`faces/`) | `faces/`, `agent.py` | `[x]` | All 7 face states verified and animated |
 | **Sound Effects** | WAV playback | `sounds/`, `agent.py` | `[x]` | Greeting, thinking, ack sound files verified |
 | **Web Search** | Tavily AI Search (Brave & DDGS fallback) | `tools/web_search.py` | `[x]` | AI-optimized agent search; low-latency & low-CPU on Raspberry Pi |
 | **Media Playback** | LibVLC (`python-vlc`) | `tools/media_player.py`, `agents/media_agent.py` | `[x]` | Decoupled from sounddevice/PortAudio; validated E2E, stress tested |
 | **Memory** | SQLite (`sqlite3` WAL) | `memory/`, `core/orchestrator.py` | `[x]` | Complete persistent dual-tier SQLite store with privacy guard, validated and frozen |
+| **Task Planning** | PlanExecutor, CompoundDecomposer, RealHandlerAdapter | `task/`, `core/orchestrator.py` | `[x]` | Stage 1 real handlers & dispatch (Phase 10.6) and monotonic timeouts, cancellation, worker-cap safety (Phase 10.7) verified; disabled by default (`planner_enabled=False`) |
 
 
 ---
@@ -162,6 +178,9 @@
 | 2026-09-04 | select.select on sys.stdin | WinError 10093 on Windows | Resolved | Guarded with `sys.platform != "win32"` & `msvcrt` |
 | 2026-10-14 | Topicless live search queries | Risk of unbounded web searches | Resolved | Enforced bounded noun list with negative lookaheads; topicless queries fall back to local LLM |
 | 2026-10-14 | STT acoustic misrecognition | Occasional transcription errors on quiet speech | Known Limitation | Occasional transcription errors remain a known limitation of the current Faster-Whisper `tiny.en` setup |
+| 2026-10-14 | Indeterminate final step ordering | Risk of formatting final response with incorrect step type | Resolved | Removed arbitrary plan.steps[-1] guessing fallback; orchestrator authoritatively uses topological execution order from PlanExecutor and falls back safely to generic success response ("Task completed successfully.") |
+| 2026-11-05 | Intermittent TTS 10.0s stall warnings | False stall recovery across multi-turn idle gaps | Resolved | Fixed stale `_last_tts_progress_time` lifecycle in `agents/audio_agent.py` under `tts_queue_lock` (idle clear + enqueue seed + wait lazy guard); 24/24 regression tests passing |
+| 2026-11-25 | Missing root `server.py` entry point | Headless REST API un-launchable | Resolved | Restored `server.py` aligned with `api/` contracts (`create_app`, `validate_network_binding`, `--port`, `--lan`, `--api-key`); 19/19 API tests & live `/health` smoke passing |
 
 ---
 
@@ -600,21 +619,11 @@
   - Defensive Invariant Documented: "dependency not COMPLETED" check confirmed unreachable under fail-fast sequential execution; preserved as defensive guardrail.
   - Real Failure Semantics Verified: dependent steps remain in `TaskState.PENDING` upon prerequisite failure; process never crashes.
   - Performance (Windows development baseline): 1-step 0.0132 ms / op, 2-step 0.0365 ms / op, 3-step 0.1035 ms / op.
-- Phase 10 Closure (Closed at Phase 10.5):
-  - Phase 10 is officially closed at Phase 10.5.
-  - Phases 10.1–10.5 remain the committed, tested, unwired task-planning foundation in the repository, subject to existing recorded test evidence (209 / 209 baseline unit and regression tests passing).
-  - Phase 10.6 (Orchestrator Integration & Multi-Agent Dispatch) was audited across three architectural preflight and change-proposal rounds, but was NOT IMPLEMENTED.
-  - Phase 10.6 Audit Verdict: `C — BLOCKED BY EXISTING INTERFACES` (`reports/phase_10_6_orchestrator_integration_audit.md`).
-  - Key Blockers Documented:
-    1. `MediaAgent.play_query(query)` unconditionally performs its own search; passing a planner-selected result triggers an uncoordinated second search, risking track identity loss.
-    2. Search -> Play has no verified end-to-end data contract through existing public interfaces.
-    3. Vision -> Search uses the placeholder `"identified object"` without a verified query-transformation capability.
-    4. Zero compound workflows are verified as executable end-to-end within the approved file scope to deliver genuine user value beyond existing Phase 8 single-intent routing.
-    5. `play_track(track: MediaResult)` on `MediaAgent` is a documented future design option only; reconsider only when a concrete, useful multi-step user request justifies modifying frozen subsystems.
-    6. Any changes to frozen files require separate explicit approval.
-    7. No implementation, tests, commits, or pushes were performed as part of the Phase 10.6 audit.
-  - No Orchestrator integration was implemented; `core/orchestrator.py` remains 100% frozen and untouched at the Phase 8 Media Switch commit.
-  - The next phase has not yet been selected.
+- Phase 10 Initial Audit & Subsequent Implementation:
+  - Initial Phase 10.6 audit (`reports/phase_10_6_orchestrator_integration_audit.md`) identified blockers around direct media search/playback interfaces and placeholder strings.
+  - Phase 10 was subsequently resumed and advanced through Phase 10.6 Stage 1 (`task/real_handlers.py`, `core/orchestrator.py`, commit `709c8f0`) by implementing dedicated adapters that perform deterministic vision subject extraction and track title resolution.
+  - Hardened in Phase 10.7 (`task/plan_executor.py`, commit `6204142`) with monotonic step timeouts, cooperative cancellation, worker capacity caps, and atomic result handoff.
+  - Advanced roadmap to Phase 10.8 (Performance, Concurrency & Edge Profiling).
 
 ### [2026-10-14] - Live Information Accuracy, Routing & Topic Hardening Checkpoint
 - Problem Resolved:
@@ -635,3 +644,72 @@
   - Topicless queries ("What are the latest research papers?") intentionally fall through to local LLM inference to prevent unbounded web searches.
   - Occasional speech-recognition errors on low-amplitude speech remain subject to Faster-Whisper `tiny.en` acoustic limits.
   - Dependence on upstream search-provider quality and availability: search dispatch success does not guarantee that returned web snippets are complete, current, or factually correct.
+
+### [2026-10-14] - Phase 10.6 Stage 1 Complete (Real Handler Adapters & Orchestrator Integration)
+- Scope & Objective:
+  - Connected Phase 10 task planning and execution foundation to ARIS's real agents (`InternetAgent`, `MediaAgent`, `VisionAgent`) via production adapter layer (`task/real_handlers.py`) and non-breaking Orchestrator integration (`core/orchestrator.py`).
+  - Preserved existing voice assistant fast paths and frozen subsystems with zero regressions.
+- Implementation:
+  - Real Handler Adapters (`task/real_handlers.py`):
+    - Conforms to `PlanExecutor` contract: `handler(parameters: dict, context: dict) -> Any`.
+    - Deterministic vision subject extraction (`extract_subject_from_vision_description`) handling conversational prefixes (`"in the image"`, `"in this photo"`, etc.), boundary splitting, article stripping, and generic stopword rejection.
+    - Search-to-play track resolution extracting actual track titles from structured search result dictionaries, preventing `"search result"` from being passed literally.
+    - Bounded embedded placeholder resolution for `"search for identified object"` and `"play search result"`, with hard pre-dispatch safety gates rejecting unresolved tokens.
+    - Enforced fail-fast boundary by raising `RuntimeError` on failed actions (`MediaAgent.play_query()` reporting `success=False`), ensuring steps are marked `FAILED`.
+  - Orchestrator Integration (`core/orchestrator.py`):
+    - Constructor dependency injection for `planner`, `plan_executor`, and `planner_enabled: bool = False` (planning remains disabled by default).
+    - Pre-execution capability validation gate (`_validate_plan_execution`): missing handlers or agent instances reject the plan before Step 1 executes with 0 side effects.
+    - Execution and fail-fast boundary (`_execute_task_plan`): halts immediately on step failure with clear user speech and zero fallback to legacy intent routing.
+    - Authoritative topological final-step response formatting using `PlanExecutor._topological_sort()`, with safe fallback to generic success (`"Task completed successfully."`) when final step cannot be determined reliably.
+    - Exactly-once conversation turn recording.
+  - Package exports: Updated `task/__init__.py` to export `RealHandlerAdapter`, `create_real_handlers`, and `extract_subject_from_vision_description`.
+- Automated Verification:
+  - Focused test suites: 39 / 39 unit and integration tests PASS in 0.019s (`scratch/test_real_handlers.py`, `scratch/test_orchestrator_task_integration.py`).
+  - Full repository regression: All nine suites PASS (224 / 224 PASS in 0.333s).
+  - Historical compatibility corpus: 71 / 71 Phase 4–9 utterances verified with zero unintended TaskPlans (PASS).
+  - Static and Git checks: `git diff --check` clean (exit code 0). Checkpoint committed at `709c8f0`.
+- Protected Subsystems:
+  - `core/intent_router.py`, `agents/audio_agent.py`, `agents/media_agent.py`, `agents/vision_agent.py`, `memory/memory_manager.py`, `memory/privacy_guard.py`, and `task/plan_executor.py` remain strictly unmodified.
+
+### [2026-10-15] - Phase 10.7 Complete (Error Recovery, Timeouts & Cooperative Interruption)
+- Scope & Objective:
+  - Implement bounded per-step monotonic timeouts, cooperative cancellation tokens, worker capacity tracking, pre-worker copy safety, and atomic result handoff in `task/plan_executor.py`.
+- Implementation:
+  - Monotonic Timeouts: Replaced wall-clock deadlines with monotonic calculations (`time.monotonic()`) using `step.timeout_seconds` (defaulting to `DEFAULT_STEP_TIMEOUT_SECONDS = 30.0`).
+  - Cooperative Cancellation: Integrated `is_interrupted_func: Optional[Callable[[], bool]]` checked before step execution, at loop boundaries, and inside atomic result handoff. Exceptions in callback are handled safely without crashing.
+  - Worker Thread Safety & Capacity Caps: Worker threads execute as daemon threads (`daemon=True`) under `abandoned_worker_cap` (default 8) tracked via `_workers_lock`. Reaching capacity immediately rejects plan execution.
+  - Atomic Result Publication: Double-checked locking via `handoff_lock` prevents late-finishing abandoned workers from corrupting plan context or overwriting timeout status.
+  - Pre-Worker Copy Safety: Deep-copying of parameters and context occurs before worker thread creation, preventing capacity reservation leaks on copy failure.
+  - Static AST Security Validator: Enforces that thread launches use explicit `daemon=True` and bans forbidden modules (`subprocess`, `shutil`, `ctypes`, `socket`, `multiprocessing`, `importlib`).
+- Automated Verification:
+  - Unit & Reliability Suite: 49 / 49 tests PASS in 0.588s (`scratch/test_task_execution_engine.py`), including 20 dedicated reliability tests covering step timeouts, late mutation isolation, cancellation races, AST validation, and copy failure safety.
+  - Combined Task Planning Suite: 88 / 88 tests PASS in 0.621s (`test_real_handlers.py`, `test_orchestrator_task_integration.py`, `test_task_execution_engine.py`). Checkpoint committed at `6204142`.
+- Protected Subsystems:
+  - Zero modifications to frozen subsystems (`agents/`, `tools/`, `memory/`, `core/intent_router.py`).
+
+### [2026-11-05] - TTS Stale Progress Timestamp Lifecycle Fix
+- Scope & Objective:
+  - Resolve intermittent `[AUDIO_AGENT WARNING] TTS wait stalled (inactivity timeout 10.0s). Recovering...` false stall warnings caused by stale `_last_tts_progress_time` values across conversational turns.
+- Implementation:
+  - Added strictly scoped 7-line synchronization fix in `agents/audio_agent.py` under `tts_queue_lock`:
+    - `enqueue_tts()`: Initialize `_last_tts_progress_time = time.monotonic()` on idle-to-busy transition or when unset (`0.0`).
+    - `_tts_worker_loop()`: Explicitly clear `_last_tts_progress_time = 0.0` when the speech queue becomes empty and `tts_active` clears.
+    - `wait_for_tts()`: Guarded lazy initialization when busy with `0.0` timestamp while preserving genuine stall detection.
+- Automated Verification:
+  - Mandatory multi-turn lifecycle tests (Tests 1–7: 30s gap, 60s gap, worker scheduling delay, multiple queued sentences, genuine Piper stall, TTS interruption, 3 consecutive turns): 7 / 7 PASS.
+  - Full voice lifecycle regression suite (`scratch/test_voice_lifecycle_fixes.py`): 24 / 24 PASS in 1.076s.
+  - Wake-word model (`wakeword.onnx`), threshold (`0.5`), Whisper STT, Piper config, and `memory/` preserved untouched.
+
+### [2026-11-25] - Architecture Pivot & Milestone 1 Complete (REST API Recovery)
+- Architecture Plan Update:
+  - Cancelled Raspberry Pi 5 deployment (`Phase 11` marked cancelled).
+  - Updated target architecture to distributed Laptop + ESP32 topology: Laptop runs Gemma, Faster-Whisper, Piper TTS, SQLite memory, and orchestration; ESP32-S3 handles Wi-Fi audio and camera communication; ESP32-WROOM sends hardware sensor events.
+- Implementation (`server.py`):
+  - Restored root-level `server.py` implementing `create_app()`, `validate_network_binding()`, `load_system_prompt()`, `initialize_headless_backends()`, and CLI `main()` without duplicating `api/` logic or altering other modules.
+  - Registered `api/routes.py` (`/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision`), `InferenceLockManager`, `ReplyAccumulator`, and `SilentSoundManager`.
+  - Preserved local-only loopback binding (`127.0.0.1`) by default and enforced `--port`, `--lan`, and `--api-key` (with `ARIS_API_KEY` fallback) authentication/security checks.
+- Automated & Smoke Verification:
+  - API Test Suite (`scratch/test_api_endpoints.py`): 19 / 19 PASS in 11.622s.
+  - Voice Lifecycle Regression (`scratch/test_voice_lifecycle_fixes.py`): 24 / 24 PASS in 1.189s.
+  - Headless TTS Suite (`scratch/test_headless_tts.py`): 12 / 13 PASS in 17.085s (single failure in sandbox was `[Errno 13] Permission denied` writing `scratch\test_headless_export.wav` after synthesizing 157,740 WAV bytes).
+  - Live `/health` & CLI Flag Smoke Verification: 4 / 4 PASS (`--host 0.0.0.0` rejected without `--lan`/API key; `--port 8123` `/health` returned HTTP `200`, `backend_ready: True`; `--port 8124 --lan --api-key ...` `/health` HTTP `200`, unauthenticated `/v1/chat` rejected HTTP `401`).
