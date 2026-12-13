@@ -21,6 +21,9 @@
 #include <WiFiClient.h>
 #include <HTTPClient.h>
 #include "esp_camera.h"
+#include <ESP_I2S.h>
+#include "wav_header.h"
+#include <math.h>
 
 // Verified Keyestudio MB0184 / CAMERA_MODEL_ESP32S3_EYE pin mapping
 #define PWDN_GPIO_NUM   -1
@@ -39,6 +42,11 @@
 #define VSYNC_GPIO_NUM  6
 #define HREF_GPIO_NUM   7
 #define PCLK_GPIO_NUM   13
+
+// Verified INMP441 I2S microphone pin mapping (D3.2)
+#define MIC_I2S_SCK_PIN   1
+#define MIC_I2S_WS_PIN    2
+#define MIC_I2S_SD_PIN    21
 
 #if __has_include("secrets.h")
   #include "secrets.h"
@@ -61,6 +69,11 @@ static const uint16_t VISION_HTTP_TIMEOUT_MS = 60000;
 static const size_t MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
 static const int CAMERA_XCLK_FREQ_HZ = 20000000;
 static const int CAMERA_JPEG_QUALITY = 12;
+static const uint32_t MIC_SAMPLE_RATE_HZ = 16000;
+static const uint16_t MIC_BITS_PER_SAMPLE = 16;
+static const uint16_t MIC_CHANNELS = 1;
+static const size_t MIC_RECORD_SECONDS = 5;
+static const size_t MIC_CHUNK_SAMPLES = 512;
 
 static const char* ARIS_HEALTH_URL = "http://192.168.1.48:8000/health";
 static const char* ARIS_VISION_URL = "http://192.168.1.48:8000/v1/vision";
@@ -72,6 +85,8 @@ unsigned long lastStatusLogMs = 0;
 unsigned long lastHealthCheckMs = 0;
 bool wasConnected = false;
 bool cameraReady = false;
+bool micReady = false;
+I2SClass i2sMic(I2S_NUM_0);
 
 const char* wifiStatusToString(wl_status_t status) {
   switch (status) {
@@ -394,6 +409,137 @@ void captureSingleFrame() {
   Serial.println("[CAM] Framebuffer released.");
 }
 
+bool initMicrophone() {
+  Serial.println("[MIC] Checking PSRAM...");
+  if (!psramFound()) {
+    Serial.println("[MIC ERROR] PSRAM not detected! Enable Tools -> PSRAM -> OPI PSRAM.");
+    return false;
+  }
+
+  i2sMic.setPins(MIC_I2S_SCK_PIN, MIC_I2S_WS_PIN, -1, MIC_I2S_SD_PIN);
+  if (!i2sMic.begin(I2S_MODE_STD, MIC_SAMPLE_RATE_HZ, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO, I2S_STD_SLOT_LEFT)) {
+    Serial.printf("[MIC ERROR] I2S begin failed (port=%d, err=%d).\n",
+                  (int)i2sMic.getPort(), i2sMic.lastError());
+    return false;
+  }
+
+  Serial.printf("[MIC] INMP441 I2S initialized on port %d (16000 Hz, 32-bit RX -> 16-bit mono PCM).\n",
+                (int)i2sMic.getPort());
+  return true;
+}
+
+void recordMicSample() {
+  if (!micReady) {
+    Serial.println("[MIC ERROR] Microphone is not initialized; cannot record.");
+    return;
+  }
+
+  const size_t totalSamples = (size_t)MIC_SAMPLE_RATE_HZ * MIC_RECORD_SECONDS;
+  const size_t pcmBytes = totalSamples * sizeof(int16_t);
+  const size_t wavSize = PCM_WAV_HEADER_SIZE + pcmBytes;
+
+  uint8_t *wavBuf = (uint8_t *)ps_malloc(wavSize);
+  if (wavBuf == nullptr) {
+    Serial.printf("[MIC ERROR] Failed to allocate %u bytes in PSRAM for WAV buffer.\n",
+                  (unsigned int)wavSize);
+    return;
+  }
+
+  int32_t *chunkBuf = (int32_t *)ps_malloc(MIC_CHUNK_SAMPLES * sizeof(int32_t));
+  if (chunkBuf == nullptr) {
+    Serial.println("[MIC ERROR] Failed to allocate PSRAM chunk buffer.");
+    free(wavBuf);
+    return;
+  }
+
+  const pcm_wav_header_t wavHeader = PCM_WAV_HEADER_DEFAULT(
+    (uint32_t)pcmBytes, MIC_BITS_PER_SAMPLE, MIC_SAMPLE_RATE_HZ, MIC_CHANNELS
+  );
+  memcpy(wavBuf, &wavHeader, PCM_WAV_HEADER_SIZE);
+
+  int16_t *pcmOut = (int16_t *)(wavBuf + PCM_WAV_HEADER_SIZE);
+  size_t samplesCaptured = 0;
+  double sumSquares = 0.0;
+  int32_t peakAbs = 0;
+  int32_t rawFirst8[8] = {0};
+  size_t rawFirstCount = 0;
+  int32_t rawMin = INT32_MAX;
+  int32_t rawMax = INT32_MIN;
+
+  Serial.printf("[MIC] Recording %u seconds (%u samples at %u Hz)...\n",
+                (unsigned int)MIC_RECORD_SECONDS,
+                (unsigned int)totalSamples,
+                (unsigned int)MIC_SAMPLE_RATE_HZ);
+
+  unsigned long startMs = millis();
+
+  while (samplesCaptured < totalSamples) {
+    size_t remaining = totalSamples - samplesCaptured;
+    size_t samplesThisChunk = (remaining < MIC_CHUNK_SAMPLES) ? remaining : MIC_CHUNK_SAMPLES;
+    size_t bytesToRead = samplesThisChunk * sizeof(int32_t);
+
+    size_t bytesRead = i2sMic.readBytes((char *)chunkBuf, bytesToRead);
+    if (bytesRead == 0 || (bytesRead % sizeof(int32_t)) != 0 || i2sMic.lastError() != 0) {
+      Serial.printf("[MIC ERROR] I2S read failed (bytesRead=%u, err=%d).\n",
+                    (unsigned int)bytesRead, i2sMic.lastError());
+      free(chunkBuf);
+      free(wavBuf);
+      return;
+    }
+
+    size_t samplesRead = bytesRead / sizeof(int32_t);
+    for (size_t i = 0; i < samplesRead; i++) {
+      int32_t rawSample = chunkBuf[i];
+      if (rawFirstCount < 8) {
+        rawFirst8[rawFirstCount++] = rawSample;
+      }
+      if (rawSample < rawMin) {
+        rawMin = rawSample;
+      }
+      if (rawSample > rawMax) {
+        rawMax = rawSample;
+      }
+
+      // INMP441 sends 24-bit signed MSB-aligned audio in a 32-bit I2S frame.
+      int16_t sample16 = (int16_t)(rawSample >> 16);
+      pcmOut[samplesCaptured + i] = sample16;
+
+      double s = (double)sample16;
+      sumSquares += s * s;
+      int32_t absSample = (sample16 < 0) ? -(int32_t)sample16 : (int32_t)sample16;
+      if (absSample > peakAbs) {
+        peakAbs = absSample;
+      }
+    }
+    samplesCaptured += samplesRead;
+  }
+
+  unsigned long elapsedMs = millis() - startMs;
+  double rmsLevel = (samplesCaptured > 0) ? sqrt(sumSquares / (double)samplesCaptured) : 0.0;
+  bool validWavHeader = (wavSize >= PCM_WAV_HEADER_SIZE &&
+                         memcmp(wavBuf, "RIFF", 4) == 0 &&
+                         memcmp(wavBuf + 8, "WAVE", 4) == 0);
+
+  Serial.printf("[MIC] Duration: %lu ms (%.2f s)\n", elapsedMs, elapsedMs / 1000.0);
+  Serial.printf("[MIC] Samples:  %u\n", (unsigned int)samplesCaptured);
+  Serial.printf("[MIC] WAV Size: %u bytes\n", (unsigned int)wavSize);
+  Serial.printf("[MIC] RMS Level:  %.2f / 32767\n", rmsLevel);
+  Serial.printf("[MIC] Peak Level: %ld / 32767\n", (long)peakAbs);
+  Serial.print("[MIC] First 8 raw 32-bit samples:");
+  for (size_t i = 0; i < rawFirstCount; i++) {
+    Serial.printf(" 0x%08lX", (unsigned long)(uint32_t)rawFirst8[i]);
+  }
+  Serial.println();
+  Serial.printf("[MIC] Raw 32-bit Min: %ld (0x%08lX) | Max: %ld (0x%08lX)\n",
+                (long)rawMin, (unsigned long)(uint32_t)rawMin,
+                (long)rawMax, (unsigned long)(uint32_t)rawMax);
+  Serial.printf("[MIC] RIFF/WAVE Header: %s\n", validWavHeader ? "VALID" : "INVALID");
+
+  free(chunkBuf);
+  free(wavBuf);
+  Serial.println("[MIC] PSRAM audio buffers released.");
+}
+
 void handleSerialCommands() {
   while (Serial.available() > 0) {
     char cmd = (char)Serial.read();
@@ -402,10 +548,12 @@ void handleSerialCommands() {
     }
     if (cmd == 'c') {
       captureSingleFrame();
+    } else if (cmd == 'm') {
+      recordMicSample();
     } else {
       Serial.print("[SERIAL] Unknown command '");
       Serial.print(cmd);
-      Serial.println("'. Send 'c' to capture one JPEG frame.");
+      Serial.println("'. Send 'c' for camera capture/upload or 'm' for 5s mic capture.");
     }
   }
 }
@@ -415,12 +563,18 @@ void setup() {
   delay(1000);  // Allow native USB CDC serial monitor time to attach
 
   Serial.println();
-  Serial.println("ARIS Stage D2.3 — ESP32-S3 Wi-Fi, Health Check & OV3660 Vision Upload");
+  Serial.println("ARIS Stage D3.2 — ESP32-S3 Wi-Fi, Vision & INMP441 Mic Capture");
   cameraReady = initCamera();
   if (!cameraReady) {
     Serial.println("[CAM WARN] Continuing without camera; Wi-Fi and HTTP health check remain active.");
   } else {
     Serial.println("[CAM] Send 'c' in Serial Monitor to capture and upload one JPEG frame.");
+  }
+  micReady = initMicrophone();
+  if (!micReady) {
+    Serial.println("[MIC WARN] Continuing without microphone; Wi-Fi, HTTP, and camera remain active.");
+  } else {
+    Serial.println("[MIC] Send 'm' in Serial Monitor to record a 5-second WAV sample.");
   }
   connectToWifi();
 }
