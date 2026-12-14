@@ -9,7 +9,7 @@ echo ======================================================================
 echo.
 
 echo Controls:
-echo   - Say "Hey Jarvis" OR press [ENTER] to start speaking (Push-to-Talk)
+echo   - Say "Hey ARIS" OR press [ENTER] to start speaking (Push-to-Talk)
 echo   - Press [ENTER] again to stop recording (in PTT mode)
 echo   - Press [SPACE] to interrupt ARIS while speaking or thinking
 echo   - Click anywhere on the face to show/hide the HUD text box

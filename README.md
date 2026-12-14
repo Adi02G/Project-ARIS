@@ -1,192 +1,199 @@
 # Project ARIS 🤖
-**Artificial Responsive Intelligence System — Offline-First Multimodal AI Agent**
 
-![Python](https://img.shields.io/badge/Python-3.9%2B-blue) ![Platform](https://img.shields.io/badge/Platform-Raspberry%20Pi%205%20%2F%20PC-red) ![License](https://img.shields.io/badge/License-MIT-green)
+**Artificial Responsive Intelligence System — Offline-First Multimodal AI Assistant & Distributed Host**
 
-**ARIS** (**A**rtificial **R**esponsive **I**ntelligence **S**ystem) is an offline-first, multimodal AI agent designed for edge and local hardware (such as the Raspberry Pi 5). Guided by the philosophy **"Local by Default, Internet When Necessary,"** ARIS processes core conversation, voice recognition, vision, and actions locally on-device, and selectively queries the internet only when live external data is required.
+![Python](https://img.shields.io/badge/Python-3.13-blue) ![Platform](https://img.shields.io/badge/Platform-Windows%20%2F%20Linux%20%2B%20ESP32-red) ![License](https://img.shields.io/badge/License-MIT-green)
 
-## ✨ Features
+**ARIS** (**A**rtificial **R**esponsive **I**ntelligence **S**ystem) is an offline-first, multimodal AI assistant built around the philosophy **"Local by Default, Internet When Necessary."** ARIS runs core conversation, speech recognition, vision analysis, text-to-speech, persistent memory, and media control locally on a laptop host, while selectively reaching out to the internet for live information or streaming media, and exposing a headless FastAPI server for ESP32 physical clients over Wi-Fi.
 
-* **Local by Default Intelligence**: Powered by **Ollama** (`gemma3:1b`) and **Faster-Whisper** / **Whisper.cpp** (Speech-to-Text). Zero cloud latency or subscription fees for local queries.
-* **Open Source Wake Word**: Continuous hands-free activation using **OpenWakeWord** (`wakeword.onnx`).
-* **Multimodal Edge Vision**: Can "see" and describe the environment using a connected camera and the **Moondream** vision model.
-* **Fast Neural Text-to-Speech**: Employs **Piper TTS** for ultra-responsive, high-quality voice synthesis.
-* **Hardware-Aware Audio**: Intelligently handles sample rate detection and in-memory processing.
-* **Selective Internet Bridge**: Connects via DuckDuckGo for live news and web searches only when required.
-* **Reactive Face Display**: Dynamic GUI states (Idle, Listening, Thinking, Speaking, Capturing, Warmup).
+---
 
-## 🛠️ Hardware Requirements
+## ✨ Architecture & Features
 
-* **Raspberry Pi 5** (Target edge hardware) or PC/Laptop (Development)
-* USB Microphone & Speaker / Earphones
-* Display / LCD Screen
-* Camera Module (Raspberry Pi Camera or USB Webcam)
+### 1. Dual-Mode Host Runtime (`agent.py` & `server.py`)
+* **Desktop Interactive Mode ([`agent.py`](agent.py)):** Fullscreen Tkinter animated face GUI (`800x480` across 7 states), OpenWakeWord hands-free activation (`./wakeword.onnx`), adaptive VAD & Push-to-Talk recording, PortAudio audio serialization (`AUDIO_OUTPUT_LOCK`), and local webcam capture.
+* **Headless API Server Mode ([`server.py`](server.py) & [`api/`](api/)):** Standalone FastAPI + Uvicorn server exposing ARIS capabilities to Wi-Fi physical clients (ESP32-S3 / ESP32-WROOM) with zero GUI or laptop speaker playback (`ReplyAccumulator` + `SilentSoundManager`).
+
+### 2. Core AI & Multimodal Subsystems
+* **Local LLM Inference ([`core/llm_manager.py`](core/llm_manager.py)):** Powered by **Ollama** (`gemma3:1b` with `num_ctx: 2048`, `keep_alive: -1`).
+* **Speech-to-Text ([`agents/audio_agent.py`](agents/audio_agent.py)):** **Faster-Whisper** (`tiny.en`, `int8` CPU, `vad_threshold=0.70`, `initial_prompt` domain hinting) with `whisper.cpp` fallback.
+* **Neural Text-to-Speech ([`agents/audio_agent.py`](agents/audio_agent.py)):** **Piper TTS** (`piper/en_GB-semaine-medium.onnx`) for both local speaker streaming and headless WAV byte synthesis (`synthesize_wav()`).
+* **Multimodal Vision & OCR ([`agents/vision_agent.py`](agents/vision_agent.py), [`core/vision_models.py`](core/vision_models.py), [`core/ocr.py`](core/ocr.py)):** Camera capture (`SystemCamera` via OpenCV / `rpicam-still`), **Moondream** via Ollama protected by a `1500.0 MB` physical RAM safety guard (`DEFAULT_VISION_MIN_RAM_MB`), and **Tesseract OCR**.
+* **Intent Routing & Web Search ([`core/intent_router.py`](core/intent_router.py), [`agents/internet_agent.py`](agents/internet_agent.py), [`tools/web_search.py`](tools/web_search.py)):** Deterministic regex routing with local LLM fallback, socket-based offline detection, **Tavily AI Search** (primary) with **Brave Search** and keyless **`ddgs`** fallbacks, plus a deterministic evidence relevance gate (`check_search_relevance`).
+* **Voice-Controlled Media ([`agents/media_agent.py`](agents/media_agent.py), [`tools/media_player.py`](tools/media_player.py)):** Native **LibVLC** (`python-vlc`) playback isolated from `sounddevice`, paired with decoupled YouTube search and audio-only stream resolution (`yt-dlp`, zero disk downloads).
+* **Persistent Memory & Privacy Guard ([`memory/`](memory/)):** SQLite WAL database (`data/aris_memory.db`, schema v2) with session-scoped conversation history (`sessions` + `conversations`), explicit memory commands, background `FactExtractor`, isolated `sensor_events` storage, and a centralized `MemoryPrivacyGuard` blocking passwords, API keys, financial numbers, and government IDs.
+* **Task Planning Foundation ([`task/`](task/)):** Deterministic 2-step `CompoundDecomposer`, `PlanExecutor` (monotonic timeouts, cooperative cancellation, worker caps), and `RealHandlerAdapter` (disabled by default via `planner_enabled=False`).
+
+### 3. ARIS 2.0 Physical Clients ([`firmware/`](firmware/))
+* **ESP32-S3 Client ([`firmware/esp32_s3_aris/esp32_s3_aris.ino`](firmware/esp32_s3_aris/esp32_s3_aris.ino)):** Wi-Fi connectivity, `GET /health` polling, OV3660 JPEG capture & upload to `POST /v1/vision`, and INMP441 I2S microphone 16kHz 16-bit mono WAV capture into PSRAM (`D1.1–D3.2` implemented; `/v1/transcribe` -> `/v1/chat` -> `/v1/synthesize` + I2S speaker playback pending).
+* **ESP32-WROOM Sensor Client:** Server-side ingestion (`POST /v1/sensors/events`), scoped `esp32_wroom` auth (`sensors:write`), and SQLite `sensor_events` storage are implemented; microcontroller firmware is pending.
 
 ---
 
 ## 📂 Project Structure
 
 ```text
-Project_ARIS/
-├── agent.py                   # Main lifecycle entry point
-├── config.json                # User settings & ARIS system prompts
-├── TRACKER.md                 # Development roadmap & test matrix
-├── requirements.txt           # Python dependencies
-├── wakeword.onnx              # OpenWakeWord model
-├── setup.sh                   # Environment setup script
-├── start_agent.sh             # Agent startup script
-├── aris.desktop               # Desktop application launcher
-├── piper/                     # Piper TTS engine & voice models
-├── sounds/                    # Sound effects folder
-│   ├── greeting_sounds/       # Startup audio
-│   ├── thinking_sounds/       # Processing audio
-│   ├── ack_sounds/            # Wake acknowledgement
-│   └── error_sounds/          # Error audio
-└── faces/                     # Reactive face state frames
-    ├── idle/
-    ├── listening/
-    ├── thinking/
-    ├── speaking/
-    ├── capturing/
-    └── warmup/
+be-more-agent/
+├── agent.py                     # Desktop GUI + wake-word + voice lifecycle entry point
+├── server.py                    # Headless FastAPI server entry point (ARIS 2.0)
+├── config.json                  # Model, audio, search, and media settings
+├── TRACKER.md                   # Single-source-of-truth phase roadmap, issues & changelog
+├── requirements.txt             # Core Python dependencies
+├── requirements-api.txt         # FastAPI / Uvicorn / python-multipart dependencies
+├── run_aris_desktop.bat         # Windows desktop launcher
+├── run_live_tests.bat           # Windows live microphone verification launcher
+├── run_tests_B_and_C.bat        # Windows live microphone tests B & C launcher
+├── run_hearing_diagnostic.bat   # Audio hearing quality diagnostic launcher
+├── api/                         # FastAPI routes, Pydantic schemas, auth/lock adapters
+├── agents/                      # AudioAgent, VisionAgent, MediaAgent, InternetAgent
+├── core/                        # Orchestrator, IntentRouter, LLMManager, StateManager, OCR, VisionModel
+├── memory/                      # SQLiteMemoryStore, MemoryManager, FactExtractor, MemoryPrivacyGuard
+├── tools/                       # Camera, LibVLC player, media search/resolver, web search, audio diagnostic
+├── task/                        # CompoundDecomposer, PlanExecutor, LLMPlanner, RealHandlerAdapter
+├── firmware/esp32_s3_aris/      # ESP32-S3 Arduino sketch + local git-ignored secrets.h
+├── faces/                       # Animated GUI PNG sequences (idle, listening, thinking, speaking, capturing, error, warmup)
+├── sounds/                      # Audio feedback WAVs (greeting_sounds, ack_sounds, thinking_sounds)
+├── piper/                       # Piper binary and en_GB-semaine-medium.onnx voice model
+├── reports/                     # Architecture audits, benchmarks, and phase verification reports
+└── scratch/                     # Automated unit/integration test suites and profiling scripts
 ```
 
 ---
 
-## 🚀 Installation
+## 🚀 Setup & Installation
 
 ### 1. Prerequisites
-Ensure your Raspberry Pi OS is up to date.
-```bash
-sudo apt update && sudo apt upgrade -y
-sudo apt install git -y
-```
+* **Python 3.13+** (recommended inside `venv`)
+* **[Ollama](https://ollama.com)** running locally with required models pulled:
+  ```bash
+  ollama pull gemma3:1b
+  ollama pull moondream
+  ```
+* **Piper TTS:** Place `piper.exe` (or Linux `piper` binary) and `en_GB-semaine-medium.onnx` + `en_GB-semaine-medium.onnx.json` inside `piper/`.
+* **Wake Word:** Place your OpenWakeWord `.onnx` model at `./wakeword.onnx`.
+* **Optional Tools:** [VLC](https://www.videolan.org/) (for `python-vlc` media playback) and Tesseract OCR (for OCR requests).
 
-### 2. Install Ollama
-This agent relies on [Ollama](https://ollama.com) to run the brain.
-```bash
-curl -fsSL https://ollama.com/install.sh| sh
+### 2. Python Environment
+On Windows (PowerShell):
+```powershell
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pip install -r requirements-api.txt
 ```
-*Pull the required models:*
-```bash
-ollama pull gemma:2b
-ollama pull moondream
-```
+*(Additional runtime packages used by specific subsystems if not already installed in your environment: `faster-whisper`, `requests`, `ddgs`, `opencv-python`, `pytesseract`.)*
 
-### 3. Clone & Setup
+On Linux (or check `setup.sh` for system package references):
 ```bash
-git clone https://github.com/brenpoly/be-more-agent.git
-cd be-more-agent
-chmod +x setup.sh
-./setup.sh
-```
-*The setup script will install system libraries, create necessary folders, download Piper TTS, and set up the Python virtual environment.*
-
-### 4. Configure the Wake Word
-The setup script downloads a default wake word ("Hey Jarvis"). To use your own:
-1. Train a model at [OpenWakeWord](https://github.com/dscripka/openWakeWord).
-2. Place the `.onnx` file in the root folder.
-3. Rename it to `wakeword.onnx`.
-
-### 5. Run the Agent
-```bash
+python3 -m venv venv
 source venv/bin/activate
-python agent.py
+pip install -r requirements.txt -r requirements-api.txt
 ```
 
 ---
 
-## 📂 Configuration (`config.json`)
+## ▶️ Running ARIS
 
-You can modify the hardware behavior, personality, and search API keys in `config.json`. The `agent.py` script creates this on the first run if it doesn't exist, but you can create it manually:
+### Desktop Assistant Mode
+Launch via [`run_aris_desktop.bat`](run_aris_desktop.bat) (Windows) or directly:
+```powershell
+.\venv\Scripts\python.exe agent.py
+```
+**Controls:**
+* Say the wake word (`"Hey ARIS"`) or press **`Enter`** (Push-to-Talk) to speak.
+* Press **`Space`** to interrupt ARIS while speaking or thinking.
+* Click anywhere on the face to toggle the HUD transcript overlay.
+* Press **`F11`** to toggle fullscreen / windowed mode, and **`Esc`** to exit cleanly.
+
+### Headless API Server Mode (`server.py`)
+`server.py` binds to `127.0.0.1:8000` by default. Non-loopback LAN binding (`--host 0.0.0.0`) explicitly requires `--lan` (or `ARIS_ALLOW_LAN=true`) **and** a non-empty `ARIS_API_KEY` (or `--api-key` / `ARIS_CLIENT_KEYS`).
+
+**Localhost only:**
+```powershell
+.\venv\Scripts\python.exe server.py --host 127.0.0.1 --port 8000
+```
+
+**LAN mode for ESP32 clients:**
+```powershell
+$env:ARIS_API_KEY = "your-secret-key"
+.\venv\Scripts\python.exe server.py --host 0.0.0.0 --port 8000 --lan
+```
+For multi-client scoped credentials, configure `ARIS_CLIENT_KEYS` as a JSON mapping with `client_id` and `client_type` (`desktop`, `esp32_s3`, `esp32_wroom`, or `api_client`).
+
+---
+
+## 🌐 REST API Endpoints
+
+All authenticated endpoints require the `X-ARIS-API-Key` HTTP header when authentication is enabled. Model-intensive endpoints serialize under `InferenceLockManager` (`10s` acquisition timeout, returning `503` if busy).
+
+| Method & Path | Scope | Request | Response / Limits |
+| :--- | :--- | :--- | :--- |
+| `GET /health` | Public | None | `HealthResponse` (`status`, `backend_ready`, `single_client_active`) |
+| `POST /v1/chat` | `chat` | JSON `{message, session_id?}` (`1–2000` chars) | `ChatResponse` (`reply`, `session_id`, `duration_ms`) |
+| `POST /v1/transcribe` | `transcribe` | Multipart `file` (WAV or MP3, max `10 MB`) | `TranscribeResponse` (`text`, `duration_ms`) |
+| `POST /v1/synthesize` | `synthesize` | JSON `{text, voice_model?}` (`1–1000` chars) | Binary `audio/wav` (16-bit mono PCM) |
+| `POST /v1/vision` | `vision` | Multipart `file` (PNG/JPEG/WebP, max `5 MB`), `prompt` | `VisionResponse` (`description`, `duration_ms`) |
+| `POST /v1/sensors/events` | `sensors:write` | JSON `{sensor_type, payload, timestamp?}` (max `4096` B) | `SensorEventResponse` (`status`, `event_id`, `client_id`, `sensor_type`); skips `InferenceLockManager` |
+
+---
+
+## ⚙️ Configuration (`config.json`)
 
 ```json
 {
-    "assistant_name": "ARIS",
-    "full_name": "Artificial Responsive Intelligence System",
-    "text_model": "gemma3:1b",
-    "vision_model": "moondream",
-    "voice_model": "piper/en_GB-semaine-medium.onnx",
-    "chat_memory": true,
-    "camera_rotation": 0,
-    "system_prompt_extras": "",
-    "tavily_api_key": "YOUR_TAVILY_API_KEY",
-    "brave_api_key": ""
+  "assistant_name": "ARIS",
+  "full_name": "Artificial Responsive Intelligence System",
+  "text_model": "gemma3:1b",
+  "vision_model": "moondream",
+  "voice_model": "piper/en_GB-semaine-medium.onnx",
+  "chat_memory": true,
+  "camera_rotation": 180,
+  "system_prompt": "...",
+  "system_prompt_extras": "",
+  "input_device": null,
+  "input_sample_rate": 44100,
+  "tavily_api_key": "",
+  "brave_api_key": "",
+  "media_enabled": true,
+  "media_source": "online"
 }
 ```
+* Search keys can also be set via `TAVILY_API_KEY` and `BRAVE_API_KEY` environment variables.
+* Vision RAM guard threshold can be configured via `ARIS_VISION_MIN_RAM_MB` (default: `1500.0`).
+* Whisper STT defaults can be overridden via `ARIS_WHISPER_VAD_THRESHOLD` (`0.70`) and `ARIS_WHISPER_INITIAL_PROMPT`.
 
 ---
 
-## 🌐 Real-Time Web Search (Powered by Tavily)
+## 🔌 ESP32-S3 Firmware ([`firmware/esp32_s3_aris/`](firmware/esp32_s3_aris/))
 
-ARIS uses **Tavily AI Search** as its primary real-time search engine, tailored specifically for AI agents and Raspberry Pi deployment:
-* **Raspberry Pi Optimized**: Offloads scraping and extraction to Tavily's cloud API, saving CPU and RAM on the Pi.
-* **Agent-Ready**: Delivers direct answers and concise factual summaries, helping small models (`gemma3:1b`) speak accurate, up-to-date facts without hallucinating.
-* **Automatic Fallback**: If no API key is provided, ARIS automatically falls back to an embedded keyless search engine (`ddgs`), ensuring search never fails.
-
-To configure Tavily:
-1. Get a free API key at [tavily.com](https://tavily.com) (1,000 free searches/month).
-2. Set `"tavily_api_key": "tvly-..."` in `config.json` or set `export TAVILY_API_KEY="tvly-..."` in your environment.
+1. Target board: **ESP32-S3 N16R8** (16 MB Flash, OPI PSRAM) with OV3660 camera and INMP441 I2S microphone.
+2. Create a local `firmware/esp32_s3_aris/secrets.h` (git-ignored by `firmware/esp32_s3_aris/.gitignore`) defining `WIFI_SSID`, `WIFI_PASSWORD`, and `ARIS_API_KEY`.
+3. Update `ARIS_HEALTH_URL` and `ARIS_VISION_URL` in `esp32_s3_aris.ino` to your laptop's LAN IP, flash via Arduino IDE, and use Serial Monitor commands:
+   * `c` — Capture a VGA JPEG frame and upload it to `POST /v1/vision`.
+   * `m` — Record a 5-second 16kHz 16-bit mono WAV sample from the INMP441 mic to PSRAM and print audio diagnostics.
 
 ---
 
-## 🎨 Customizing Your Character
+## 🧪 Testing & Diagnostics
 
-This software is a generic framework. You can give it a new personality by replacing the assets:
+Automated suites live in [`scratch/`](scratch/) and can be run with `unittest`:
 
-1.  **Faces:** The script looks for PNG sequences in `faces/[state]/`. It will loop through all images found in the folder.
-2.  **Sounds:** Put multiple `.wav` files in the `sounds/[category]/` folders. The robot will pick one at random each time (e.g., different "thinking" hums or "error" buzzes).
+```powershell
+# Memory, Privacy & Fact Extraction
+.\venv\Scripts\python.exe -m unittest scratch.test_memory_interface scratch.test_sqlite_memory scratch.test_memory_manager scratch.test_memory_commands scratch.test_fact_extraction scratch.test_memory_privacy scratch.test_orchestrator_memory_integration scratch.test_memory_stress
+
+# API Endpoints & Multi-Client Isolation
+.\venv\Scripts\python.exe -m unittest scratch.test_api_endpoints scratch.test_stage_a_isolation scratch.test_stage_b_desktop_memory scratch.test_stage_c1_storage scratch.test_stage_c2_session_isolation scratch.test_stage_c3_api_isolation
+
+# Task Planning, Media, Vision, Routing & Safety
+.\venv\Scripts\python.exe -m unittest scratch.test_task_execution_engine scratch.test_headless_tts scratch.test_voice_lifecycle_fixes scratch.test_vision_memory_safety scratch.test_search_relevance_gate
+```
+
+See [`TRACKER.md`](TRACKER.md) for full phase history, verified test counts, and known issues.
 
 ---
-## 🗣️ The Custom BMO Voice
 
-This project features a custom, locally fine-tuned text-to-speech model to make the agent sound authentic! 
+## 📄 License & Attribution
 
-When you run the `setup.sh` script, it will automatically download the compiled `.onnx` model and its `.json` configuration file from the [Releases page](https://github.com/brenpoly/be-more-agent/releases) and place them into a local `voices/` directory.
-
-**Manual Installation (if you are not using setup.sh):**
-1. Download `bmo.onnx` and `bmo.onnx.json` from the [Latest Release](https://github.com/brenpoly/be-more-agent/releases).
-2. Create a folder named `voices/` in the root directory of this repository.
-3. Place both downloaded files inside the `voices/` folder.
-4. Ensure your `config.json` file points to the new model:
-   ```json
-   "voice_model": "voices/bmo.onnx"
----
-
-## ⚠️ Troubleshooting
-
-* **"No search library found":** If web search fails, ensure you are in the virtual environment and `duckduckgo-search` is installed via pip.
-* **Shutdown Errors:** When you exit the script (Ctrl+C), you might see `Expression 'alsa_snd_pcm_mmap_begin' failed`. **This is normal.** It just means the audio stream was cut off mid-sample. It does not affect the functionality.
-* **Audio Glitches:** If the voice sounds fast or slow, the script attempts to auto-detect sample rates. Ensure your `config.json` points to a valid `.onnx` voice model in the `piper/` folder.
-If your custom BMO voice sounds incredibly deep, slow, or "demonic," don't panic! This is not an issue with the Piper installation or the setup script. It is almost always caused by a **Sample Rate (Hz)** mismatch between the model and the audio player.
-
-Here is how to fix it:
-
-**Fix 1: Match the Sample Rate**
-By default, `agent.py` expects "medium" quality models and plays audio at 22050 Hz. If your custom model was trained at a different quality (like 48000 Hz or 16000 Hz), playing it at the default rate will stretch or compress the audio, severely altering the pitch.
-
-1. Open your model's configuration file (e.g., `voices/bmo.onnx.json`).
-2. Look for the `"sample_rate"` property and note the number (e.g., `22050`, `16000`, `48000`).
-3. Open `agent.py` and find the line: `PIPER_RATE = 22050`.
-4. Change that number to match the sample rate in your `.json` file.
-5. Save the file and restart the agent.
-
-**Fix 2: Check the Length Scale**
-If the sample rates match perfectly, the issue might be the model's internal pacing setting.
-
-1. Open your `voices/bmo.onnx.json` file.
-2. Look inside the `"inference"` block for a setting called `"length_scale"`. 
-3. Piper uses this to determine the speed of the voice. If this value is set significantly higher than `1.0`, it will stretch the audio and make BMO sound like a zombie. Lower it closer to `1.0` to speed the voice back up to normal.
-
-## 📄 License
-This project is dual-licensed:
-
-* **Software / Code:** All source code is licensed under the [MIT License](LICENSE).
-* **Hardware / 3D Models:** The `.obj`, `.stl`, and other 3D modeling files associated with the physical case are licensed under the [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-nc-sa/4.0/)
-
-## ⚖️ Legal Disclaimer
-Disclaimer: Fan Project
-This repository and the associated voice model are a non-commercial, open-source fan project. "BMO" and Adventure Time are registered trademarks and copyrights of Cartoon Network and Warner Bros. Discovery. This project is not affiliated with, endorsed by, or sponsored by Cartoon Network or its parent companies.
-
-Voice Model Attribution
-The text-to-speech capabilities of this project are powered by Piper. The custom voice model was fine-tuned locally using Piper's base "Amy" model (en_US-amy-medium). The original Piper engine and base models are developed by the Rhasspy project and distributed under the MIT License.
+* **Software / Code:** Licensed under the [MIT License](LICENSE) (`Copyright (c) 2026 Aditya (Project ARIS)` and `Original work Copyright (c) 2026 brenpoly`).
+* **Text-to-Speech:** Powered by [Piper](https://github.com/rhasspy/piper) (MIT License) using `en_GB-semaine-medium`.
