@@ -13,11 +13,11 @@
 
 | Attribute | Status / Value |
 | :--- | :--- |
-| **Current Phase** | **ARIS 2.0 Architecture — Headless Backend & Physical Client Integration** |
-| **Overall Progress** | `[~] In Progress (Milestone 1 REST API Recovery COMPLETE; Phases 1–9 Complete & Frozen; Phase 10.7 Complete)` |
-| **Current Step** | Milestone 1 — REST API Recovery (`server.py` Restored & Verified) (COMPLETE) |
-| **Next Action** | Milestone 2 — ESP32-S3 Wi-Fi Audio/Camera Client & ESP32-WROOM Sensor Event Integration (NEXT) |
-| **Active Blockers** | None |
+| **Current Phase** | **ARIS 2.0 Architecture — Laptop Software Complete; Physical ESP32 Integration In Progress** |
+| **Overall Progress** | `[x] Laptop Software Complete (Phases 1–9 Complete & Frozen; Phase 10.7 Complete; Stages 1.5–1.6 & A–C3 Complete; REST API + Sensor Ingestion Complete) | [~] ESP32 Firmware In Progress` |
+| **Current Step** | Laptop Host Software Complete (`e7d4b40`, `3cc930a`, `b14904a`, MIT `LICENSE` `6907d0d`) |
+| **Next Action** | Wire ESP32-S3 audio uplink/playback (`/v1/transcribe`, `/v1/chat`, `/v1/synthesize`) & implement ESP32-WROOM sensor firmware |
+| **Active Blockers** | None (Known software caveats: offline `WhisperModel("tiny.en")` needs `local_files_only=True` fallback; `test_llm_manager_options.py` expects `'-1'` vs `-1`) |
 
 ### Status Key
 * `[ ]` Not started
@@ -122,7 +122,7 @@
   - [x] Phase 10.5: Task Execution Engine & Dependency Pipeline (`reports/phase_10_5_task_execution_engine.md`)
   - [x] Phase 10.6: Orchestrator Integration & Multi-Agent Dispatch — Stage 1: Real Handler Adapters & Orchestrator Integration (`task/real_handlers.py`, `core/orchestrator.py`, `scratch/test_real_handlers.py`, `scratch/test_orchestrator_task_integration.py`)
   - [x] Phase 10.7: Error Recovery, Timeouts & Cooperative Interruption (`task/plan_executor.py`, `scratch/test_task_execution_engine.py`)
-  - [ ] Phase 10.8: Performance, Concurrency & Edge Profiling
+  - [~] Phase 10.8: Performance, Concurrency & Edge Profiling (Stage 1 audit & Stage 2 benchmarks complete in `reports/phase_10_8_*.md`; Stage 3 Orchestrator timeout/mutex wiring deferred while `planner_enabled=False`)
   - [ ] Phase 10.9: Final Task Planning Sign-Off & Freeze
   - **Summary**: Task planning foundation (Phases 10.1–10.5) connected to ARIS real agents (`InternetAgent`, `MediaAgent`, `VisionAgent`) via `task/real_handlers.py` and integrated into `core/orchestrator.py` in Phase 10.6 Stage 1. Hardened in Phase 10.7 (`task/plan_executor.py`) with monotonic per-step timeouts, cooperative cancellation (`is_interrupted_func`), worker thread capacity caps (`abandoned_worker_cap`), pre-worker copy safety, and double-checked atomic result handoff. Pre-execution capability gating prevents side effects on missing agents, fail-fast boundary prevents fallback to legacy routing once execution commits, and topological sort determines final user responses with safe generic fallback. Disabled by default (`planner_enabled=False`). 88/88 task planning tests (49 execution engine, 21 real handlers, 18 orchestrator integration) and 224/224 regression suite tests passing.
 
@@ -131,19 +131,25 @@
   - [-] CPU and RAM profiling (Ollama + Moondream + Piper concurrency) (Cancelled on Pi 5)
   - [-] End-to-end testing in headless and desktop modes (Cancelled on Pi 5)
 
-- [~] **ARIS 2.0 Physical Client & Headless Server Architecture (IN PROGRESS)**
+- [~] **ARIS 2.0 Physical Client & Headless Server Architecture (IN PROGRESS — SOFTWARE COMPLETE)**
   - **Architecture Decision**: Laptop serves as the dedicated offline-first AI host (Gemma, Faster-Whisper, Piper TTS, SQLite Memory, Orchestration). ESP32-S3 connects over Wi-Fi for camera capture and bidirectional audio; ESP32-WROOM reports physical sensor events.
   - [x] **Milestone 1: REST API Recovery (`server.py` & `api/`) (COMPLETE)**
     - [x] Restore missing root-level `server.py` headless FastAPI entry point (`create_app()`, `validate_network_binding()`, `initialize_headless_backends()`, `main()`)
-    - [x] Wire existing `api/routes.py` (`/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision`), `api/adapters.py`, and `api/schemas.py`
-    - [x] Enforce loopback binding (`127.0.0.1`) by default and require both `--lan` and `--api-key` / `ARIS_API_KEY` for LAN exposure
-    - [x] Verify `scratch/test_api_endpoints.py` (19/19 PASS), voice lifecycle suite (24/24 PASS), and live `/health` + CLI smoke tests (4/4 PASS)
-  - [ ] **Milestone 2: ESP32-S3 Wi-Fi Audio & Camera Client Integration (NEXT)**
-    - [ ] Connect ESP32-S3 Wi-Fi client to Laptop host endpoints (`/v1/transcribe`, `/v1/chat`, `/v1/synthesize`, `/v1/vision`)
-    - [ ] Verify LAN authentication (`--lan` + `X-ARIS-API-Key`), WAV audio round-trip, and camera frame upload end-to-end
-  - [ ] **Milestone 3: ESP32-WROOM Sensor Event Integration**
-    - [ ] Define and implement lightweight sensor event ingestion endpoint/protocol for ESP32-WROOM triggers
-    - [ ] Route incoming hardware sensor events safely into ARIS orchestration / state notification loop
+    - [x] Wire `api/routes.py` (`/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision`, `/v1/sensors/events`), `api/adapters.py`, and `api/schemas.py`
+    - [x] Enforce loopback binding (`127.0.0.1`) by default and require both `--lan` and `--api-key` / `ARIS_API_KEY` or `ARIS_CLIENT_KEYS` for LAN exposure
+    - [x] Verify headless TTS (`13/13 PASS`) and live `/health` + CLI smoke tests (`4/4 PASS`)
+  - [x] **Milestone 1.5: Laptop Software Hardening, Session Isolation & Scoped Auth (COMPLETE)**
+    - [x] STT/VAD hardening (`DEFAULT_WHISPER_VAD_THRESHOLD = 0.70`, `DEFAULT_WHISPER_INITIAL_PROMPT`), `AUDIO_OUTPUT_LOCK`, and headless `synthesize_wav()` (`agents/audio_agent.py`, `core/state_manager.py`)
+    - [x] Vision Memory Safety Guard (`DEFAULT_VISION_MIN_RAM_MB = 1500.0`, `core/vision_models.py`) and Ollama `num_ctx: 2048` / `keep_alive: -1` (`core/llm_manager.py`)
+    - [x] Evidence relevance gate (`check_search_relevance`, `core/orchestrator.py`) and STT repetition resilience (`core/intent_router.py`)
+    - [x] Desktop/API session & client isolation (`sessions` table, `session_id`/`client_id` scoping in SQLite `conversations`, `DESKTOP_SESSION_ID`, scoped `ARIS_CLIENT_KEYS` auth)
+  - [~] **Milestone 2: ESP32-S3 Wi-Fi Audio & Camera Client Integration (IN PROGRESS)**
+    - [x] Connect ESP32-S3 Wi-Fi client to `GET /health` and implement OV3660 JPEG capture + `POST /v1/vision` multipart upload (`D1.1–D2.3`, commits `2f25b9e`, `63afc33`)
+    - [x] Implement INMP441 I2S microphone 16kHz 16-bit mono WAV capture into PSRAM (`D3.2`, commit `1546e4a`)
+    - [ ] Wire ESP32-S3 PSRAM WAV upload to `/v1/transcribe` -> `/v1/chat` -> `/v1/synthesize` + I2S speaker playback
+  - [~] **Milestone 3: ESP32-WROOM Sensor Event Integration (SERVER COMPLETE; FIRMWARE PENDING)**
+    - [x] Implement `POST /v1/sensors/events` endpoint (`api/routes.py`, `api/schemas.py`), `esp32_wroom` (`sensors:write`) scope (`api/adapters.py`), and isolated SQLite `sensor_events` persistence (`memory/sqlite_memory.py`, `memory/memory_manager.py`)
+    - [ ] Implement ESP32-WROOM sensor firmware and route hardware sensor triggers into ARIS state/notification loop
 
 ---
 
@@ -157,7 +163,9 @@
 | **Local LLM** | Ollama (`gemma3:1b`) | `core/llm_manager.py` | `[x]` | Pulled and verified offline local inference |
 | **Vision Model** | `moondream` (Ollama) | `core/llm_manager.py` | `[x]` | Pulled & verified with live webcam image analysis |
 | **Text-to-Speech** | `piper` (`en_GB-semaine-medium`) | `agents/audio_agent.py` | `[x]` | Synthesizes speech & streams via sounddevice RawOutputStream; stale progress timestamp lifecycle fixed |
-| **Headless REST API** | FastAPI, Uvicorn, Pydantic | `server.py`, `api/` | `[x]` | Restored `server.py`; `/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision` verified (19/19 PASS) |
+| **Headless REST API** | FastAPI, Uvicorn, Pydantic | `server.py`, `api/` | `[x]` | `/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision`, and `/v1/sensors/events` implemented with scoped `ARIS_CLIENT_KEYS` auth |
+| **ESP32-S3 Client Firmware** | Arduino ESP32-S3 (`esp_camera`, `ESP_I2S`) | `firmware/esp32_s3_aris/esp32_s3_aris.ino` | `[~]` | Wi-Fi + `/health` + OV3660 `/v1/vision` upload (`c`) + INMP441 WAV capture (`m`) complete; audio round-trip & speaker playback pending |
+| **Licensing** | MIT License | `LICENSE` | `[x]` | Restored MIT `LICENSE` (`Copyright (c) 2026 Aditya (Project ARIS)` + `Original work Copyright (c) 2026 brenpoly`) |
 | **Face Animation** | Tkinter + PIL (`faces/`) | `faces/`, `agent.py` | `[x]` | All 7 face states verified and animated |
 | **Sound Effects** | WAV playback | `sounds/`, `agent.py` | `[x]` | Greeting, thinking, ack sound files verified |
 | **Web Search** | Tavily AI Search (Brave & DDGS fallback) | `tools/web_search.py` | `[x]` | AI-optimized agent search; low-latency & low-CPU on Raspberry Pi |
@@ -181,6 +189,8 @@
 | 2026-10-14 | Indeterminate final step ordering | Risk of formatting final response with incorrect step type | Resolved | Removed arbitrary plan.steps[-1] guessing fallback; orchestrator authoritatively uses topological execution order from PlanExecutor and falls back safely to generic success response ("Task completed successfully.") |
 | 2026-11-05 | Intermittent TTS 10.0s stall warnings | False stall recovery across multi-turn idle gaps | Resolved | Fixed stale `_last_tts_progress_time` lifecycle in `agents/audio_agent.py` under `tts_queue_lock` (idle clear + enqueue seed + wait lazy guard); 24/24 regression tests passing |
 | 2026-11-25 | Missing root `server.py` entry point | Headless REST API un-launchable | Resolved | Restored `server.py` aligned with `api/` contracts (`create_app`, `validate_network_binding`, `--port`, `--lan`, `--api-key`); 19/19 API tests & live `/health` smoke passing |
+| 2026-12-12 | Offline Faster-Whisper Hub lookup | `WhisperModel("tiny.en")` raises `ConnectError` offline | Open | `agents/audio_agent.py` needs `local_files_only=True` fallback when offline |
+| 2026-12-12 | `keep_alive` type mismatch in test | `test_llm_manager_options.py` fails (`-1 != '-1'`) | Open | `DEFAULT_OLLAMA_OPTIONS["keep_alive"]` set to `-1` in `core/llm_manager.py`; test still asserts `'-1'` |
 
 ---
 
@@ -713,3 +723,21 @@
   - Voice Lifecycle Regression (`scratch/test_voice_lifecycle_fixes.py`): 24 / 24 PASS in 1.189s.
   - Headless TTS Suite (`scratch/test_headless_tts.py`): 12 / 13 PASS in 17.085s (single failure in sandbox was `[Errno 13] Permission denied` writing `scratch\test_headless_export.wav` after synthesizing 157,740 WAV bytes).
   - Live `/health` & CLI Flag Smoke Verification: 4 / 4 PASS (`--host 0.0.0.0` rejected without `--lan`/API key; `--port 8123` `/health` returned HTTP `200`, `backend_ready: True`; `--port 8124 --lan --api-key ...` `/health` HTTP `200`, unauthenticated `/v1/chat` rejected HTTP `401`).
+
+### [2026-12-14] - Laptop Software Completion, Multi-Client Isolation, Firmware D1–D3.2 & MIT License
+- Scope & Objective:
+  - Consolidate and commit all completed laptop host software modules, verification suites, audit reports, ESP32-S3 firmware milestones (`D1.1–D3.2`), and restore the Project ARIS MIT `LICENSE`.
+- Software & Architecture Completed (`e7d4b40`, `3cc930a`, `b14904a`, `6907d0d`):
+  - **Audio, STT/VAD & Memory Safety (`agents/audio_agent.py`, `core/state_manager.py`, `core/vision_models.py`, `core/llm_manager.py`):** Added `DEFAULT_WHISPER_VAD_THRESHOLD = 0.70`, `DEFAULT_WHISPER_INITIAL_PROMPT`, `AUDIO_OUTPUT_LOCK` serialization, headless `synthesize_wav()`, `DEFAULT_VISION_MIN_RAM_MB = 1500.0` Vision Memory Guard, and Ollama `num_ctx: 2048` / `keep_alive: -1`.
+  - **Routing, Grounding & Session Isolation (`core/orchestrator.py`, `core/intent_router.py`, `memory/`, `agent.py`):** Added `check_search_relevance` evidence gate, STT repetition resilience, SQLite schema v2 (`sessions` and `sensor_events` tables, `session_id`/`client_id` conversation scoping), and desktop session isolation (`DESKTOP_CLIENT_ID`, `DESKTOP_SESSION_ID`).
+  - **API & Sensor Ingestion (`server.py`, `api/`):** Added scoped `ARIS_CLIENT_KEYS` credential registry (`desktop`, `esp32_s3`, `esp32_wroom`, `api_client`), session ownership checks, and `POST /v1/sensors/events` bypassing `InferenceLockManager`.
+  - **Firmware (`firmware/esp32_s3_aris/esp32_s3_aris.ino`, commits `2f25b9e`, `63afc33`, `1546e4a`):** Implemented Wi-Fi connection + `/health` polling, OV3660 JPEG capture + `POST /v1/vision` upload, and INMP441 I2S microphone 16kHz 16-bit mono WAV capture into PSRAM.
+  - **Licensing (`LICENSE`, commit `6907d0d`):** Added MIT License attributing `Aditya (Project ARIS)` while preserving `Original work Copyright (c) 2026 brenpoly`.
+- Audit & Test Verification Summary (2026-12-12):
+  - Memory Subsystem (8 suites): **200 / 200 PASS** (4.552s).
+  - Media, Vision, Routing & Grounding (17 suites): **149 / 149 PASS** (0.090s).
+  - Stage Isolation A/B/C1/C2 (4 suites): **19 / 19 PASS** (0.654s).
+  - Task Execution Engine (isolated `scratch/test_task_execution_engine.py`): **49 / 49 PASS** (0.643s).
+  - Headless TTS (`scratch/test_headless_tts.py`): **13 / 13 PASS** (18.951s).
+  - Voice Lifecycle, Vision Guard, Relevance Gate, LLM Options, Whisper Hint (5 suites): **85 / 86 PASS** (known `keep_alive` `-1 != '-1'` failure in `test_llm_manager_options.py`).
+  - Remaining Hardware / Deferred Work: ESP32-S3 audio uplink/playback (`/v1/transcribe`, `/v1/chat`, `/v1/synthesize`), ESP32-WROOM sensor firmware, offline `WhisperModel` `local_files_only=True` fallback, and Phase 10.8 Stage 3 timeout/mutex wiring.
