@@ -1,0 +1,692 @@
+"""Bridge adapter connecting the ARIS Phase 1 backend to the existing ARIS agent."""
+
+import asyncio
+from dataclasses import dataclass
+import json
+import logging
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+
+from agents.media_agent import MediaAgent
+from api.adapters import ReplyAccumulator
+from tools.media_player import MediaPlayerInterface, MediaState
+from backend.expression_manager import Expression, ExpressionManager, SystemState
+from core.intent_router import IntentRouter
+from core.llm_manager import DEFAULT_OLLAMA_OPTIONS, LLMManager
+from core.orchestrator import Orchestrator
+from core.state_manager import BotStates, SilentSoundManager, StateManager
+from memory.memory_interface import SessionNotFoundError, SessionOwnershipError
+from memory.memory_manager import MemoryManager, authorize_session
+from memory.sqlite_memory import SQLiteMemoryStore
+
+
+logger = logging.getLogger("aris.backend.bridge")
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are ARIS (Artificial Responsive Intelligence System), an offline-first multimodal AI assistant. "
+    "Personality: Helpful, intelligent, concise, responsive. Style: Clear and direct. Short sentences. "
+    "Friendly and proactive. If no tool is needed, reply normally."
+)
+
+
+class BridgeError(Exception):
+    """Base error raised when ARIS agent processing fails."""
+
+
+class BridgeTimeoutError(BridgeError):
+    """Raised when ARIS agent processing exceeds the configured timeout."""
+
+
+class BridgeUnavailableError(BridgeError):
+    """Raised when the ARIS agent has not been initialized."""
+
+
+class BridgeForbiddenError(BridgeError):
+    """Raised when a client violates session ownership boundaries."""
+
+
+class BridgeNotFoundError(BridgeError):
+    """Raised when referencing an unregistered conversation session."""
+
+
+@dataclass(frozen=True)
+class BridgeResponse:
+    """Structured result returned after routing a message through ARIS Orchestrator."""
+
+    status: str
+    user_message: str
+    response: str
+    state: str
+    expression: str
+    session_id: str
+    conversation_id: Optional[int]
+    duration_ms: float
+    error: Optional[str] = None
+
+
+def load_aris_runtime_config(config_path: Path) -> Dict[str, Any]:
+    """Load ARIS configuration from config.json with safe defaults."""
+    cfg: Dict[str, Any] = {
+        "text_model": "gemma3:1b",
+        "vision_model": "moondream",
+        "chat_memory": True,
+        "system_prompt": DEFAULT_SYSTEM_PROMPT,
+        "system_prompt_extras": "",
+    }
+    if config_path and config_path.is_file():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg.update(loaded)
+        except Exception as exc:
+            logger.warning("Failed to parse ARIS config at %s: %s", config_path, exc)
+
+    prompt = str(cfg.get("system_prompt") or DEFAULT_SYSTEM_PROMPT)
+    extras = str(cfg.get("system_prompt_extras") or "").strip()
+    if extras:
+        prompt = f"{prompt}\n\n{extras}"
+    cfg["resolved_system_prompt"] = prompt
+    return cfg
+
+
+class _LazyMediaPlayer(MediaPlayerInterface):
+    """Defer loading native LibVLC until first playback to save memory during idle/STT turns."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._player: Optional[MediaPlayerInterface] = None
+
+    def _ensure_player(self) -> Optional[MediaPlayerInterface]:
+        with self._lock:
+            if self._player is None:
+                from tools.media_player import SystemMediaPlayer
+
+                self._player = SystemMediaPlayer()
+            return self._player
+
+    def play(self, source: str) -> bool:
+        player = self._ensure_player()
+        return player.play(source) if player is not None else False
+
+    def pause(self) -> bool:
+        return self._player.pause() if self._player is not None else False
+
+    def resume(self) -> bool:
+        return self._player.resume() if self._player is not None else False
+
+    def stop(self) -> bool:
+        return self._player.stop() if self._player is not None else True
+
+    def is_playing(self) -> bool:
+        return self._player.is_playing() if self._player is not None else False
+
+    def get_state(self) -> MediaState:
+        return self._player.get_state() if self._player is not None else MediaState.IDLE
+
+    def get_current_source(self) -> Optional[str]:
+        return self._player.get_current_source() if self._player is not None else None
+
+    def release(self) -> None:
+        with self._lock:
+            if self._player is not None and hasattr(self._player, "release"):
+                self._player.release()
+                self._player = None
+
+
+def _build_media_agent(runtime_cfg: Dict[str, Any]) -> Tuple[Optional[MediaAgent], Optional[MediaPlayerInterface]]:
+    """Initialize MediaAgent and lazy SystemMediaPlayer from config.json when enabled."""
+    if not bool(runtime_cfg.get("media_enabled", False)):
+        return None, None
+    try:
+        media_source = str(runtime_cfg.get("media_source") or "mock").strip().lower()
+        if media_source in ("online", "youtube"):
+            from tools.media_resolver import YouTubeMediaResolver
+            from tools.media_search import YouTubeMediaSearch
+
+            search_backend = YouTubeMediaSearch()
+            resolver_backend = YouTubeMediaResolver()
+        else:
+            from tools.media_search import MockMediaSearch
+
+            search_backend = MockMediaSearch()
+            resolver_backend = None
+
+        player = _LazyMediaPlayer()
+        agent = MediaAgent(
+            media_search=search_backend,
+            media_player=player,
+            media_resolver=resolver_backend,
+        )
+        logger.info("MediaAgent initialized for backend (media_source=%s)", media_source)
+        return agent, player
+    except Exception as exc:
+        logger.warning("MediaAgent initialization skipped/failed: %s", exc)
+        return None, None
+
+
+def _build_vision_agent(
+    runtime_cfg: Dict[str, Any],
+    vision_model_name: str,
+    llm_opts: Dict[str, Any],
+) -> Tuple[Optional[Any], Optional[Any]]:
+    """Initialize VisionAgent (SystemCamera + OllamaVisionModel/Moondream + OCR)."""
+    try:
+        from agents.vision_agent import VisionAgent
+        from core.ocr import TesseractOCR
+        from core.vision_models import OllamaVisionModel
+        from tools.camera import SystemCamera
+
+        camera = SystemCamera(rotation=int(runtime_cfg.get("camera_rotation", 0) or 0))
+        min_ram_override = None if os.environ.get("ARIS_VISION_MIN_RAM_MB") else 256.0
+        vision_opts = {
+            **llm_opts,
+            "num_gpu": 0,
+            "keep_alive": "2m",
+        }
+        vision_backend = OllamaVisionModel(
+            model_name=vision_model_name,
+            timeout=60.0,
+            options=vision_opts,
+            min_ram_mb=min_ram_override,
+        )
+        ocr_engine = TesseractOCR()
+        agent = VisionAgent(camera=camera, vision_model=vision_backend, ocr=ocr_engine)
+        logger.info(
+            "VisionAgent initialized for backend (vision_model=%s, num_gpu=0, min_ram_mb=%.0f)",
+            vision_model_name,
+            vision_backend.min_ram_mb,
+        )
+        return agent, camera
+    except Exception as exc:
+        logger.warning("VisionAgent initialization skipped/failed: %s", exc)
+        return None, None
+
+
+class ARISBridge:
+    """Adapter connecting FastAPI REST/WebSocket handlers to existing ARIS Orchestrator."""
+
+    def __init__(
+        self,
+        config_path: Optional[Path] = None,
+        expression_manager: Optional[ExpressionManager] = None,
+        request_timeout_seconds: float = 60.0,
+        orchestrator: Optional[Orchestrator] = None,
+        state_manager: Optional[StateManager] = None,
+        on_state_change: Optional[Callable[[str, str, Optional[str]], Awaitable[None]]] = None,
+    ) -> None:
+        self._config_path = config_path or (Path(__file__).resolve().parent.parent / "config.json")
+        self._expression_manager = expression_manager or ExpressionManager()
+        self._request_timeout = request_timeout_seconds
+        self._on_state_change = on_state_change
+
+        self._orchestrator: Optional[Orchestrator] = orchestrator
+        self._state_manager: Optional[StateManager] = state_manager
+        self._media_agent: Optional[MediaAgent] = getattr(orchestrator, "media_agent", None) if orchestrator else None
+        self._media_player: Optional[Any] = getattr(self._media_agent, "media_player", None) if self._media_agent else None
+        self._vision_agent: Optional[Any] = getattr(orchestrator, "vision_agent", None) if orchestrator else None
+        self._camera: Optional[Any] = getattr(self._vision_agent, "camera", None) if self._vision_agent else None
+        self._runtime_cfg: Dict[str, Any] = {}
+        self._initialized = orchestrator is not None
+        self._lock = asyncio.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._listener_registered = False
+        self._suppress_state_listener = False
+        self._pending_state_tasks: set[asyncio.Task] = set()
+
+        if self._state_manager is not None:
+            self._register_state_listener()
+
+    def set_state_change_callback(
+        self,
+        callback: Optional[Callable[[str, str, Optional[str]], Awaitable[None]]],
+    ) -> None:
+        """Register async callback invoked whenever ARIS transitions interaction state."""
+        self._on_state_change = callback
+
+    def _register_state_listener(self) -> None:
+        if self._state_manager is not None and not self._listener_registered:
+            self._state_manager.register_listener(self._handle_state_transition)
+            self._listener_registered = True
+
+    def _handle_state_transition(
+        self,
+        raw_state: str,
+        status_message: str,
+        cam_path: Optional[str],
+    ) -> None:
+        """Bridge synchronous StateManager listener callbacks onto the async event loop."""
+        if self._suppress_state_listener:
+            return
+        snapshot = self._expression_manager.update(raw_state)
+        cb = self._on_state_change
+        loop = self._loop
+        if cb is None or loop is None or loop.is_closed():
+            return
+
+        async def _dispatch() -> None:
+            try:
+                await cb(snapshot.state.value, snapshot.expression.value, status_message)
+            except Exception as exc:
+                logger.warning("Async state callback failed: %s", exc)
+
+        def _schedule() -> None:
+            task = loop.create_task(_dispatch())
+            self._pending_state_tasks.add(task)
+            task.add_done_callback(self._pending_state_tasks.discard)
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+
+        if running is loop:
+            _schedule()
+        else:
+            loop.call_soon_threadsafe(_schedule)
+
+    async def _flush_state_callbacks(self) -> None:
+        """Wait for queued state_update tasks scheduled from the worker thread."""
+        await asyncio.sleep(0)
+        while self._pending_state_tasks:
+            pending = list(self._pending_state_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def initialize(self) -> None:
+        """Initialize headless ARIS components reusing existing classes without GUI/audio hardware."""
+        if self._initialized and self._orchestrator is not None:
+            if self._state_manager is None:
+                self._state_manager = self._orchestrator.state_manager
+            self._register_state_listener()
+            return
+
+        logger.info("Initializing ARIS headless agent components from %s", self._config_path)
+        self._runtime_cfg = load_aris_runtime_config(self._config_path)
+
+        sound_mgr = SilentSoundManager()
+        self._state_manager = StateManager(sound_manager=sound_mgr)
+        self._register_state_listener()
+
+        llm_opts = {**DEFAULT_OLLAMA_OPTIONS, "keep_alive": -1}
+        llm_mgr = LLMManager(
+            text_model=str(self._runtime_cfg.get("text_model") or "gemma3:1b"),
+            vision_model=str(self._runtime_cfg.get("vision_model") or "moondream"),
+            options=llm_opts,
+        )
+        intent_router = IntentRouter(llm_manager=llm_mgr)
+
+        memory_store = SQLiteMemoryStore()
+        memory_mgr = MemoryManager(store=memory_store)
+        self._media_agent, self._media_player = _build_media_agent(self._runtime_cfg)
+        self._vision_agent, self._camera = _build_vision_agent(
+            self._runtime_cfg,
+            vision_model_name=llm_mgr.vision_model,
+            llm_opts=llm_opts,
+        )
+
+        self._orchestrator = Orchestrator(
+            state_manager=self._state_manager,
+            llm_manager=llm_mgr,
+            system_prompt=self._runtime_cfg["resolved_system_prompt"],
+            intent_router=intent_router,
+            vision_agent=self._vision_agent,
+            media_agent=self._media_agent,
+            memory_manager=memory_mgr,
+            chat_memory=bool(self._runtime_cfg.get("chat_memory", True)),
+            stream_text_callback=None,
+            tts_enqueue_callback=None,
+        )
+        self._state_manager.set_state(BotStates.IDLE, "ARIS backend ready.")
+        self._initialized = True
+        logger.info(
+            "ARIS agent initialized (text_model=%s, vision_model=%s, chat_memory=%s, media_enabled=%s, vision_enabled=%s)",
+            llm_mgr.text_model,
+            llm_mgr.vision_model,
+            self._orchestrator.chat_memory,
+            self._media_agent is not None,
+            self._vision_agent is not None,
+        )
+
+    def shutdown(self) -> None:
+        """Cleanly close Orchestrator, FactExtractor workers, and SQLite memory."""
+        if self._state_manager is not None and self._listener_registered:
+            try:
+                self._state_manager.unregister_listener(self._handle_state_transition)
+            except Exception:
+                pass
+            self._listener_registered = False
+
+        if self._media_player is not None:
+            try:
+                if hasattr(self._media_player, "release"):
+                    self._media_player.release()
+                elif hasattr(self._media_player, "stop"):
+                    self._media_player.stop()
+            except Exception as exc:
+                logger.warning("Error releasing media player: %s", exc)
+            self._media_player = None
+            self._media_agent = None
+
+        if self._camera is not None:
+            try:
+                if hasattr(self._camera, "release"):
+                    self._camera.release()
+            except Exception as exc:
+                logger.warning("Error releasing camera: %s", exc)
+            self._camera = None
+            self._vision_agent = None
+
+        if self._orchestrator is not None and hasattr(self._orchestrator, "close"):
+            try:
+                self._orchestrator.close()
+                logger.info("ARIS orchestrator closed cleanly.")
+            except Exception as exc:
+                logger.warning("Error closing ARIS orchestrator: %s", exc)
+
+        self._initialized = False
+
+    async def process_message(
+        self,
+        message: str,
+        source: str = "web",
+        session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+        img_path: Optional[str] = None,
+    ) -> BridgeResponse:
+        """Forward a user message to the existing ARIS Orchestrator and return structured output."""
+        if not self._initialized or self._orchestrator is None:
+            raise BridgeUnavailableError("ARIS agent is not initialized.")
+
+        clean_message = (message or "").strip()
+        if not clean_message:
+            raise BridgeError("Message cannot be empty.")
+
+        clean_source = (source or "web").strip().lower() or "web"
+        resolved_client_id = (client_id or "").strip() or f"{clean_source}_client"
+        resolved_session_id = (session_id or "").strip() or f"{resolved_client_id}:default"
+        resolved_client_type = "esp32_s3" if "esp32" in clean_source or "device" in clean_source else clean_source
+
+        self._loop = asyncio.get_running_loop()
+        start = time.perf_counter()
+
+        try:
+            await asyncio.wait_for(self._lock.acquire(), timeout=min(10.0, self._request_timeout))
+        except asyncio.TimeoutError as exc:
+            raise BridgeTimeoutError("ARIS agent is busy processing another request.") from exc
+
+        try:
+            orch = self._orchestrator
+            mem_mgr = getattr(orch, "memory_manager", None)
+            if mem_mgr is not None and hasattr(mem_mgr, "get_session"):
+                try:
+                    authorize_session(
+                        mem_mgr,
+                        session_id=resolved_session_id,
+                        client_id=resolved_client_id,
+                        client_type=resolved_client_type,
+                        allow_create=True,
+                    )
+                except SessionOwnershipError as exc:
+                    raise BridgeForbiddenError(str(exc)) from exc
+                except ValueError as exc:
+                    raise BridgeError(str(exc)) from exc
+
+            state_mgr = self._state_manager or orch.state_manager
+            if self._state_manager is None:
+                self._state_manager = state_mgr
+                self._register_state_listener()
+
+            def _run_turn() -> str:
+                accumulator = ReplyAccumulator()
+                old_stream = orch.stream_text_callback
+                old_tts = orch.tts_enqueue_callback
+                orch.stream_text_callback = accumulator.on_text_chunk
+                orch.tts_enqueue_callback = accumulator.on_tts_enqueue
+                try:
+                    orch.handle_request(
+                        clean_message,
+                        img_path=img_path,
+                        session_id=resolved_session_id,
+                        client_id=resolved_client_id,
+                        client_type=resolved_client_type,
+                    )
+                    reply = accumulator.get_reply()
+                    if reply.startswith("ARIS: "):
+                        reply = reply[6:].strip()
+                    return reply
+                finally:
+                    orch.stream_text_callback = old_stream
+                    orch.tts_enqueue_callback = old_tts
+
+            try:
+                reply_text = await asyncio.wait_for(
+                    asyncio.to_thread(_run_turn),
+                    timeout=self._request_timeout,
+                )
+            except asyncio.TimeoutError as exc:
+                state_mgr.set_state(BotStates.ERROR, "Request timed out.")
+                raise BridgeTimeoutError(
+                    f"ARIS processing timed out after {self._request_timeout:.1f}s."
+                ) from exc
+            except BridgeForbiddenError:
+                raise
+            except SessionOwnershipError as exc:
+                raise BridgeForbiddenError(str(exc)) from exc
+            except Exception as exc:
+                state_mgr.set_state(BotStates.ERROR, "Processing failed.")
+                logger.exception("ARIS Orchestrator raised an error while handling message.")
+                raise BridgeError(f"ARIS processing failed: {exc}") from exc
+
+            await self._flush_state_callbacks()
+
+            raw_state, _ = state_mgr.get_state()
+            final_sys_state = ExpressionManager.normalize_state(raw_state)
+            had_error = final_sys_state == SystemState.ERROR
+
+            if not had_error:
+                self._suppress_state_listener = True
+                try:
+                    state_mgr.set_state(BotStates.IDLE, "Ready")
+                finally:
+                    self._suppress_state_listener = False
+
+            snapshot = self._expression_manager.update(
+                state=SystemState.IDLE if not had_error else SystemState.ERROR,
+                response_text=reply_text,
+                context={"error": had_error},
+            )
+
+            conversation_id = self._latest_turn_id(resolved_session_id, client_id=resolved_client_id)
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.info(
+                "Message processed: source=%s session_id=%s state=%s expression=%s duration_ms=%.2f",
+                clean_source,
+                resolved_session_id,
+                snapshot.state.value,
+                snapshot.expression.value,
+                duration_ms,
+            )
+
+            return BridgeResponse(
+                status="success" if not had_error else "error",
+                user_message=clean_message,
+                response=reply_text,
+                state=snapshot.state.value,
+                expression=snapshot.expression.value,
+                session_id=resolved_session_id,
+                conversation_id=conversation_id,
+                duration_ms=duration_ms,
+            )
+        finally:
+            self._lock.release()
+
+    def _latest_turn_id(self, session_id: str, client_id: Optional[str] = None) -> Optional[int]:
+        """Fetch latest persisted ConversationTurn ID from MemoryManager if supported."""
+        if self._orchestrator is None:
+            return None
+        mem_mgr = getattr(self._orchestrator, "memory_manager", None)
+        if mem_mgr is None or not hasattr(mem_mgr, "get_recent_conversation"):
+            return None
+        try:
+            if client_id is not None:
+                turns = mem_mgr.get_recent_conversation(limit=1, session_id=session_id, client_id=client_id)
+            else:
+                turns = mem_mgr.get_recent_conversation(limit=1, session_id=session_id)
+            if turns:
+                return getattr(turns[-1], "id", None)
+        except Exception as exc:
+            logger.debug("Could not retrieve latest turn ID: %s", exc)
+        return None
+
+    async def get_session_history(
+        self,
+        session_id: str,
+        client_id: str,
+        limit: int = 50,
+    ) -> list[Dict[str, Any]]:
+        """Retrieve conversation history only after verifying session ownership."""
+        if not self._initialized or self._orchestrator is None:
+            raise BridgeUnavailableError("ARIS agent is not initialized.")
+        mem_mgr = getattr(self._orchestrator, "memory_manager", None)
+        if mem_mgr is None:
+            raise BridgeUnavailableError("Conversation memory storage is not available.")
+
+        def _fetch():
+            authorize_session(
+                mem_mgr,
+                session_id=session_id,
+                client_id=client_id,
+                allow_create=False,
+            )
+            turns = mem_mgr.get_recent_conversation(limit=limit, session_id=session_id, client_id=client_id)
+            return [t.to_dict() for t in turns]
+
+        try:
+            return await asyncio.to_thread(_fetch)
+        except SessionOwnershipError as exc:
+            raise BridgeForbiddenError(str(exc)) from exc
+        except SessionNotFoundError as exc:
+            raise BridgeNotFoundError(str(exc)) from exc
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    async def clear_session_history(self, session_id: str, client_id: str) -> int:
+        """Clear conversation history only after verifying session ownership."""
+        if not self._initialized or self._orchestrator is None:
+            raise BridgeUnavailableError("ARIS agent is not initialized.")
+        mem_mgr = getattr(self._orchestrator, "memory_manager", None)
+        if mem_mgr is None:
+            raise BridgeUnavailableError("Conversation memory storage is not available.")
+
+        def _clear() -> int:
+            authorize_session(
+                mem_mgr,
+                session_id=session_id,
+                client_id=client_id,
+                allow_create=False,
+            )
+            return int(mem_mgr.clear_conversation(session_id=session_id, client_id=client_id))
+
+        try:
+            return await asyncio.to_thread(_clear)
+        except SessionOwnershipError as exc:
+            raise BridgeForbiddenError(str(exc)) from exc
+        except SessionNotFoundError as exc:
+            raise BridgeNotFoundError(str(exc)) from exc
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    @staticmethod
+    def _probe_ollama(host: str = "127.0.0.1", port: int = 11434) -> bool:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.3)
+                return sock.connect_ex((host, port)) == 0
+        except Exception:
+            return False
+
+    def get_media_status(self) -> Dict[str, Any]:
+        """Return sanitized active media playback state and track metadata."""
+        if self._media_agent is None:
+            return {"enabled": False, "state": "IDLE", "track": None}
+
+        try:
+            raw_state = self._media_agent.get_state()
+            state_str = raw_state.value if hasattr(raw_state, "value") else str(raw_state)
+        except Exception:
+            state_str = "ERROR"
+
+        track_data: Optional[Dict[str, Any]] = None
+        try:
+            track = self._media_agent.get_current_track()
+            if track is not None:
+                meta = track.metadata if isinstance(track.metadata, dict) else {}
+                track_data = {
+                    "title": track.title,
+                    "artist_or_channel": track.artist_or_channel,
+                    "duration": track.duration,
+                    "thumbnail_url": track.thumbnail_url,
+                    "source_type": track.source_type,
+                    "webpage_url": meta.get("webpage_url"),
+                }
+        except Exception:
+            track_data = None
+
+        return {
+            "enabled": True,
+            "state": state_str,
+            "track": track_data,
+        }
+
+    async def control_media(self, action: str, query: Optional[str] = None) -> Dict[str, Any]:
+        """Execute a media playback or transport action safely without blocking the event loop."""
+        if self._media_agent is None:
+            raise BridgeUnavailableError("Media playback is not enabled on this backend.")
+
+        clean_action = (action or "").strip().lower()
+        clean_query = (query or "").strip()
+
+        if clean_action == "play":
+            if not clean_query:
+                raise BridgeError("A song title or search query is required to play music.")
+            resp = await asyncio.to_thread(self._media_agent.play_query, clean_query)
+        elif clean_action == "pause":
+            resp = await asyncio.to_thread(self._media_agent.pause_playback)
+        elif clean_action == "resume":
+            resp = await asyncio.to_thread(self._media_agent.resume_playback)
+        elif clean_action == "stop":
+            resp = await asyncio.to_thread(self._media_agent.stop_playback)
+        else:
+            raise BridgeError(f"Unsupported media action '{clean_action}'.")
+
+        return {
+            "success": bool(getattr(resp, "success", False)),
+            "message": str(getattr(resp, "message", "")),
+            **self.get_media_status(),
+        }
+
+    def get_agent_status(self) -> Dict[str, Any]:
+        """Return non-invasive ARIS agent status and subsystem availability."""
+        orch = self._orchestrator
+        llm_mgr = getattr(orch, "llm_manager", None) if orch else None
+        mem_mgr = getattr(orch, "memory_manager", None) if orch else None
+        snap = self._expression_manager.get_snapshot()
+        media_status = self.get_media_status()
+
+        return {
+            "initialized": self._initialized and orch is not None,
+            "busy": self._lock.locked(),
+            "text_model": getattr(llm_mgr, "text_model", None),
+            "vision_model": getattr(llm_mgr, "vision_model", None),
+            "ollama_reachable": self._probe_ollama(),
+            "memory_ready": mem_mgr is not None,
+            "chat_memory_enabled": bool(getattr(orch, "chat_memory", False)) if orch else False,
+            "media_enabled": media_status["enabled"],
+            "media_state": media_status["state"],
+            "vision_enabled": self._vision_agent is not None,
+            "state": snap.state.value,
+            "expression": snap.expression.value,
+        }

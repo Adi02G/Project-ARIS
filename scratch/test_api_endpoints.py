@@ -130,6 +130,10 @@ class TestArisApiEndpoints(unittest.TestCase):
     """Test suite testing all ARIS 2.0 API endpoints with zero external dependencies."""
 
     def setUp(self):
+        self._env_patch = patch.dict(os.environ, {"ARIS_CLIENT_KEYS": "", "ARIS_API_KEY": ""})
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+
         self.fake_orch = FakeOrchestrator()
         self.fake_audio = FakeAudioAgent()
         self.fake_vision = FakeVisionModel()

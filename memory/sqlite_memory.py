@@ -22,12 +22,13 @@ from memory.memory_interface import (
     DEFAULT_SESSION_ID,
     MemoryEntry,
     SensorEvent,
+    SessionOwnershipError,
     SessionRecord,
 )
 
 DEFAULT_DB_DIR = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_DB_PATH = DEFAULT_DB_DIR / "aris_memory.db"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 class SQLiteMemoryStore(BaseMemoryStore):
@@ -126,6 +127,13 @@ class SQLiteMemoryStore(BaseMemoryStore):
                     self._apply_schema_v2(cursor)
                     cursor.execute(
                         "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (2, ?);",
+                        (time.time(),),
+                    )
+
+                if current_version < 3:
+                    self._apply_schema_v3(cursor)
+                    cursor.execute(
+                        "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (3, ?);",
                         (time.time(),),
                     )
 
@@ -231,6 +239,67 @@ class SQLiteMemoryStore(BaseMemoryStore):
                 ),
             )
 
+    def _apply_schema_v3(self, cursor: sqlite3.Cursor) -> None:
+        """Apply Version 3 schema: per-owner memory isolation, orphan session backfill, and ownership indexes."""
+        cursor.execute("PRAGMA table_info(memories);")
+        mem_cols = {row[1] for row in cursor.fetchall()}
+        if "client_id" not in mem_cols:
+            cursor.execute(
+                f"ALTER TABLE memories ADD COLUMN client_id TEXT NOT NULL DEFAULT '{DEFAULT_CLIENT_ID}';"
+            )
+
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_client_cat ON memories(client_id, category);")
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_client_session ON conversations(client_id, session_id, id);"
+        )
+
+        # Safely register any historical conversation sessions without exposing legacy data to real clients
+        cursor.execute(
+            """
+            SELECT c.session_id, COALESCE(NULLIF(TRIM(c.client_id), ''), ?), MIN(c.timestamp), MAX(c.timestamp)
+            FROM conversations c
+            LEFT JOIN sessions s ON c.session_id = s.session_id
+            WHERE s.session_id IS NULL
+            GROUP BY c.session_id, COALESCE(NULLIF(TRIM(c.client_id), ''), ?);
+            """,
+            (DEFAULT_CLIENT_ID, DEFAULT_CLIENT_ID),
+        )
+        now = time.time()
+        for sid, owner_cid, first_ts, last_ts in cursor.fetchall():
+            clean_sid = (sid or "").strip() or DEFAULT_SESSION_ID
+            clean_cid = (owner_cid or "").strip() or DEFAULT_CLIENT_ID
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO sessions (session_id, client_id, client_type, created_at, last_active_at, metadata)
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    clean_sid,
+                    clean_cid,
+                    "legacy" if clean_cid == DEFAULT_CLIENT_ID else "migrated",
+                    float(first_ts or now),
+                    float(last_ts or now),
+                    json.dumps({"migrated_from_v2": True, "legacy_locked": clean_cid == DEFAULT_CLIENT_ID}),
+                ),
+            )
+
+    def rollback_schema_v3_to_v2(self) -> int:
+        """Reversible rollback helper downgrading schema metadata from v3 to v2 without deleting data."""
+        with self._lock:
+            self._ensure_open()
+            with self._conn:
+                cursor = self._conn.cursor()
+                cursor.execute("DROP INDEX IF EXISTS idx_memories_client_cat;")
+                cursor.execute("DROP INDEX IF EXISTS idx_conversations_client_session;")
+                cursor.execute("DELETE FROM schema_version WHERE version >= 3;")
+                cursor.execute(
+                    "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (2, ?);",
+                    (time.time(),),
+                )
+                cursor.execute("SELECT MAX(version) FROM schema_version;")
+                row = cursor.fetchone()
+                return int(row[0]) if row and row[0] is not None else 2
+
     # =========================================================================
     # LONG-TERM MEMORY METHODS
     # =========================================================================
@@ -259,8 +328,8 @@ class SQLiteMemoryStore(BaseMemoryStore):
                 if entry.id is None:
                     cursor.execute(
                         """
-                        INSERT INTO memories (category, key, value, confidence, created_at, updated_at, metadata)
-                        VALUES (?, ?, ?, ?, ?, ?, ?);
+                        INSERT INTO memories (category, key, value, confidence, created_at, updated_at, metadata, client_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         (
                             entry.category.strip().lower(),
@@ -270,14 +339,15 @@ class SQLiteMemoryStore(BaseMemoryStore):
                             created_at,
                             updated_at,
                             meta_str,
+                            entry.client_id,
                         ),
                     )
                     return int(cursor.lastrowid)
                 else:
                     cursor.execute(
                         """
-                        INSERT INTO memories (id, category, key, value, confidence, created_at, updated_at, metadata)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO memories (id, category, key, value, confidence, created_at, updated_at, metadata, client_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             category = excluded.category,
                             key = excluded.key,
@@ -285,7 +355,8 @@ class SQLiteMemoryStore(BaseMemoryStore):
                             confidence = excluded.confidence,
                             created_at = excluded.created_at,
                             updated_at = excluded.updated_at,
-                            metadata = excluded.metadata;
+                            metadata = excluded.metadata,
+                            client_id = excluded.client_id;
                         """,
                         (
                             entry.id,
@@ -296,33 +367,37 @@ class SQLiteMemoryStore(BaseMemoryStore):
                             created_at,
                             updated_at,
                             meta_str,
+                            entry.client_id,
                         ),
                     )
                     return entry.id
 
-    def get_memory(self, memory_id: int) -> Optional[MemoryEntry]:
-        """Retrieve a stored memory entry by its unique ID.
-
-        Args:
-            memory_id: Positive integer ID of the target entry.
-
-        Returns:
-            Optional[MemoryEntry]: The matching MemoryEntry if found, or None.
-        """
+    def get_memory(self, memory_id: int, client_id: Optional[str] = None) -> Optional[MemoryEntry]:
+        """Retrieve a stored memory entry by its unique ID, optionally scoped by client_id."""
         if not isinstance(memory_id, int) or memory_id <= 0:
             return None
 
         with self._lock:
             self._ensure_open()
             cursor = self._conn.cursor()
-            cursor.execute(
-                """
-                SELECT id, category, key, value, confidence, created_at, updated_at, metadata
-                FROM memories
-                WHERE id = ?;
-                """,
-                (memory_id,),
-            )
+            if client_id is not None:
+                cursor.execute(
+                    """
+                    SELECT id, category, key, value, confidence, created_at, updated_at, metadata, client_id
+                    FROM memories
+                    WHERE id = ? AND client_id = ?;
+                    """,
+                    (memory_id, client_id.strip()),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT id, category, key, value, confidence, created_at, updated_at, metadata, client_id
+                    FROM memories
+                    WHERE id = ?;
+                    """,
+                    (memory_id,),
+                )
             row = cursor.fetchone()
             if row is None:
                 return None
@@ -341,22 +416,11 @@ class SQLiteMemoryStore(BaseMemoryStore):
                 created_at=row[5],
                 updated_at=row[6],
                 metadata=meta,
+                client_id=row[8] or DEFAULT_CLIENT_ID,
             )
 
-    def update_memory(self, entry: MemoryEntry) -> bool:
-        """Update an existing memory entry matching entry.id.
-
-        Preserves original created_at timestamp while updating updated_at.
-
-        Args:
-            entry: MemoryEntry containing updated data and a valid existing ID.
-
-        Returns:
-            bool: True if entry was found and updated, False if no entry exists with entry.id.
-
-        Raises:
-            ValueError: If entry.id is None or not a positive integer.
-        """
+    def update_memory(self, entry: MemoryEntry, client_id: Optional[str] = None) -> bool:
+        """Update an existing memory entry matching entry.id (and optional owner client_id)."""
         if not isinstance(entry, MemoryEntry):
             raise TypeError(f"Expected MemoryEntry instance, got {type(entry).__name__}")
         if entry.id is None or not isinstance(entry.id, int) or entry.id <= 0:
@@ -366,7 +430,13 @@ class SQLiteMemoryStore(BaseMemoryStore):
             self._ensure_open()
             with self._conn:
                 cursor = self._conn.cursor()
-                cursor.execute("SELECT created_at FROM memories WHERE id = ?;", (entry.id,))
+                if client_id is not None:
+                    cursor.execute(
+                        "SELECT created_at FROM memories WHERE id = ? AND client_id = ?;",
+                        (entry.id, client_id.strip()),
+                    )
+                else:
+                    cursor.execute("SELECT created_at FROM memories WHERE id = ?;", (entry.id,))
                 row = cursor.fetchone()
                 if row is None:
                     return False
@@ -394,15 +464,8 @@ class SQLiteMemoryStore(BaseMemoryStore):
                 )
                 return True
 
-    def delete_memory(self, memory_id: int) -> bool:
-        """Delete a stored memory entry by ID.
-
-        Args:
-            memory_id: Unique ID of the memory entry to remove.
-
-        Returns:
-            bool: True if entry was found and deleted, False if not found.
-        """
+    def delete_memory(self, memory_id: int, client_id: Optional[str] = None) -> bool:
+        """Delete a stored memory entry by ID, optionally scoped to owner client_id."""
         if not isinstance(memory_id, int) or memory_id <= 0:
             return False
 
@@ -410,41 +473,42 @@ class SQLiteMemoryStore(BaseMemoryStore):
             self._ensure_open()
             with self._conn:
                 cursor = self._conn.cursor()
-                cursor.execute("DELETE FROM memories WHERE id = ?;", (memory_id,))
+                if client_id is not None:
+                    cursor.execute(
+                        "DELETE FROM memories WHERE id = ? AND client_id = ?;",
+                        (memory_id, client_id.strip()),
+                    )
+                else:
+                    cursor.execute("DELETE FROM memories WHERE id = ?;", (memory_id,))
                 return cursor.rowcount > 0
 
-    def list_memories(self, category: Optional[str] = None) -> List[MemoryEntry]:
-        """List stored memories, optionally filtered by category.
-
-        Args:
-            category: Optional category filter string (case-insensitive).
-                      If None, returns all stored memories.
-
-        Returns:
-            List[MemoryEntry]: List of matching MemoryEntry instances ordered by ID ascending.
-        """
+    def list_memories(
+        self,
+        category: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> List[MemoryEntry]:
+        """List stored memories, optionally filtered by category and/or owner client_id."""
         with self._lock:
             self._ensure_open()
             cursor = self._conn.cursor()
+            clauses: List[str] = []
+            params: List[Any] = []
             if category is not None:
-                normalized_cat = category.strip().lower()
-                cursor.execute(
-                    """
-                    SELECT id, category, key, value, confidence, created_at, updated_at, metadata
-                    FROM memories
-                    WHERE category = ?
-                    ORDER BY id ASC;
-                    """,
-                    (normalized_cat,),
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT id, category, key, value, confidence, created_at, updated_at, metadata
-                    FROM memories
-                    ORDER BY id ASC;
-                    """
-                )
+                clauses.append("category = ?")
+                params.append(category.strip().lower())
+            if client_id is not None:
+                clauses.append("client_id = ?")
+                params.append(client_id.strip())
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            cursor.execute(
+                f"""
+                SELECT id, category, key, value, confidence, created_at, updated_at, metadata, client_id
+                FROM memories
+                {where_sql}
+                ORDER BY id ASC;
+                """,
+                tuple(params),
+            )
             rows = cursor.fetchall()
             results: List[MemoryEntry] = []
             for r in rows:
@@ -462,28 +526,31 @@ class SQLiteMemoryStore(BaseMemoryStore):
                         created_at=r[5],
                         updated_at=r[6],
                         metadata=meta,
+                        client_id=r[8] or DEFAULT_CLIENT_ID,
                     )
                 )
             return results
 
-    def clear_memories(self, category: Optional[str] = None) -> int:
-        """Remove long-term memories. Must NOT affect conversation history.
-
-        Args:
-            category: Optional category to clear. If None, clears all long-term memories.
-
-        Returns:
-            int: The number of memory entries removed.
-        """
+    def clear_memories(
+        self,
+        category: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> int:
+        """Remove long-term memories, optionally scoped by category and/or client_id."""
         with self._lock:
             self._ensure_open()
             with self._conn:
                 cursor = self._conn.cursor()
+                clauses: List[str] = []
+                params: List[Any] = []
                 if category is not None:
-                    normalized_cat = category.strip().lower()
-                    cursor.execute("DELETE FROM memories WHERE category = ?;", (normalized_cat,))
-                else:
-                    cursor.execute("DELETE FROM memories;")
+                    clauses.append("category = ?")
+                    params.append(category.strip().lower())
+                if client_id is not None:
+                    clauses.append("client_id = ?")
+                    params.append(client_id.strip())
+                where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+                cursor.execute(f"DELETE FROM memories {where_sql};", tuple(params))
                 return cursor.rowcount
 
     # =========================================================================
@@ -491,14 +558,7 @@ class SQLiteMemoryStore(BaseMemoryStore):
     # =========================================================================
 
     def save_conversation_turn(self, turn: ConversationTurn) -> int:
-        """Append a complete user <-> assistant conversation turn.
-
-        Args:
-            turn: ConversationTurn instance.
-
-        Returns:
-            int: Assigned unique integer turn ID.
-        """
+        """Append a complete user <-> assistant conversation turn, enforcing session ownership."""
         if not isinstance(turn, ConversationTurn):
             raise TypeError(f"Expected ConversationTurn instance, got {type(turn).__name__}")
 
@@ -507,6 +567,34 @@ class SQLiteMemoryStore(BaseMemoryStore):
             meta_str = json.dumps(turn.metadata) if turn.metadata else "{}"
             with self._conn:
                 cursor = self._conn.cursor()
+                cursor.execute("SELECT client_id FROM sessions WHERE session_id = ?;", (turn.session_id,))
+                owner_row = cursor.fetchone()
+                if owner_row is not None:
+                    if owner_row[0] != turn.client_id:
+                        raise SessionOwnershipError(
+                            f"Access denied: session '{turn.session_id}' belongs to another client."
+                        )
+                    cursor.execute(
+                        "UPDATE sessions SET last_active_at = ? WHERE session_id = ?;",
+                        (time.time(), turn.session_id),
+                    )
+                else:
+                    now = time.time()
+                    cursor.execute(
+                        """
+                        INSERT INTO sessions (session_id, client_id, client_type, created_at, last_active_at, metadata)
+                        VALUES (?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            turn.session_id,
+                            turn.client_id,
+                            "legacy" if turn.client_id == DEFAULT_CLIENT_ID else "api_client",
+                            now,
+                            now,
+                            "{}",
+                        ),
+                    )
+
                 if turn.id is None:
                     cursor.execute(
                         """
@@ -552,8 +640,9 @@ class SQLiteMemoryStore(BaseMemoryStore):
         self,
         limit: int = 10,
         session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> List[ConversationTurn]:
-        """Retrieve up to limit most recent conversation turns for a session in chronological order."""
+        """Retrieve up to limit most recent conversation turns for a session, enforcing ownership when client_id is set."""
         with self._lock:
             self._ensure_open()
             if limit <= 0:
@@ -561,16 +650,35 @@ class SQLiteMemoryStore(BaseMemoryStore):
 
             target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
             cursor = self._conn.cursor()
-            cursor.execute(
-                """
-                SELECT id, user_message, assistant_message, timestamp, metadata, session_id, client_id
-                FROM conversations
-                WHERE session_id = ?
-                ORDER BY id DESC
-                LIMIT ?;
-                """,
-                (target_session, limit),
-            )
+            if client_id is not None:
+                clean_client = client_id.strip()
+                cursor.execute("SELECT client_id FROM sessions WHERE session_id = ?;", (target_session,))
+                owner_row = cursor.fetchone()
+                if owner_row is not None and owner_row[0] != clean_client:
+                    raise SessionOwnershipError(
+                        f"Access denied: session '{target_session}' belongs to another client."
+                    )
+                cursor.execute(
+                    """
+                    SELECT id, user_message, assistant_message, timestamp, metadata, session_id, client_id
+                    FROM conversations
+                    WHERE session_id = ? AND client_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?;
+                    """,
+                    (target_session, clean_client, limit),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT id, user_message, assistant_message, timestamp, metadata, session_id, client_id
+                    FROM conversations
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?;
+                    """,
+                    (target_session, limit),
+                )
             rows = cursor.fetchall()
             rows.reverse()
 
@@ -593,14 +701,31 @@ class SQLiteMemoryStore(BaseMemoryStore):
                 )
             return results
 
-    def clear_conversation(self, session_id: Optional[str] = None) -> int:
-        """Clear conversation turns for the specified session without affecting others."""
+    def clear_conversation(
+        self,
+        session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> int:
+        """Clear conversation turns for the specified session, enforcing ownership when client_id is set."""
         with self._lock:
             self._ensure_open()
             target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
             with self._conn:
                 cursor = self._conn.cursor()
-                cursor.execute("DELETE FROM conversations WHERE session_id = ?;", (target_session,))
+                if client_id is not None:
+                    clean_client = client_id.strip()
+                    cursor.execute("SELECT client_id FROM sessions WHERE session_id = ?;", (target_session,))
+                    owner_row = cursor.fetchone()
+                    if owner_row is not None and owner_row[0] != clean_client:
+                        raise SessionOwnershipError(
+                            f"Access denied: session '{target_session}' belongs to another client."
+                        )
+                    cursor.execute(
+                        "DELETE FROM conversations WHERE session_id = ? AND client_id = ?;",
+                        (target_session, clean_client),
+                    )
+                else:
+                    cursor.execute("DELETE FROM conversations WHERE session_id = ?;", (target_session,))
                 return cursor.rowcount
 
     # =========================================================================
@@ -614,7 +739,7 @@ class SQLiteMemoryStore(BaseMemoryStore):
         client_type: str = "api_client",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SessionRecord:
-        """Register a session or update last_active_at for an existing session."""
+        """Register a session or touch last_active_at for its verified owner; reject conflicting owners."""
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id cannot be empty.")
         if not isinstance(client_id, str) or not client_id.strip():
@@ -637,6 +762,10 @@ class SQLiteMemoryStore(BaseMemoryStore):
                 )
                 row = cursor.fetchone()
                 if row is not None:
+                    if row[1] != cid:
+                        raise SessionOwnershipError(
+                            f"Access denied: session '{sid}' belongs to another client."
+                        )
                     try:
                         existing_meta = json.loads(row[5]) if row[5] else {}
                     except Exception:
@@ -645,8 +774,8 @@ class SQLiteMemoryStore(BaseMemoryStore):
                         existing_meta.update(metadata)
                     meta_str = json.dumps(existing_meta)
                     cursor.execute(
-                        "UPDATE sessions SET last_active_at = ?, metadata = ? WHERE session_id = ?;",
-                        (now, meta_str, sid),
+                        "UPDATE sessions SET last_active_at = ?, metadata = ? WHERE session_id = ? AND client_id = ?;",
+                        (now, meta_str, sid, cid),
                     )
                     return SessionRecord(
                         session_id=row[0],

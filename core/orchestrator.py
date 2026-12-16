@@ -16,7 +16,7 @@ from agents.internet_agent import InternetAgent
 from agents.vision_agent import VisionAgent
 from agents.media_agent import MediaAgent
 from tools.media_player import MediaState
-from memory.memory_interface import DEFAULT_CLIENT_ID, DEFAULT_SESSION_ID
+from memory.memory_interface import DEFAULT_CLIENT_ID, DEFAULT_SESSION_ID, SessionOwnershipError
 from memory.memory_manager import MemoryManager
 from memory.privacy_guard import PrivacyViolationError
 
@@ -564,11 +564,13 @@ class Orchestrator:
 
         return None
 
-    def reset_memory(self, session_id: Optional[str] = None):
-        """Reset conversation session memory for the specified session."""
+    def reset_memory(self, session_id: Optional[str] = None, client_id: Optional[str] = None):
+        """Reset conversation session memory for the specified session and owner."""
         if self.memory_manager:
             try:
-                self.memory_manager.clear_conversation(session_id=session_id)
+                self.memory_manager.clear_conversation(session_id=session_id, client_id=client_id)
+            except SessionOwnershipError:
+                raise
             except Exception as e:
                 print(f"[ORCHESTRATOR] Failed to clear conversation memory: {e}", flush=True)
 
@@ -578,6 +580,7 @@ class Orchestrator:
         text: str,
         intent_result: Any,
         session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
         img_path: Optional[str] = None,
         record_turn_func: Optional[Callable[[str, str], None]] = None,
     ) -> None:
@@ -591,12 +594,12 @@ class Orchestrator:
         if action == "memory_clear":
             scope = action_data.get("scope", "all_memories")
             if scope == "conversation":
-                self.reset_memory(session_id=session_id)
+                self.reset_memory(session_id=session_id, client_id=client_id)
                 response_text = "Okay, I have cleared our conversation history."
             else:
                 if self.memory_manager:
                     try:
-                        self.memory_manager.clear_memories()
+                        self.memory_manager.clear_memories(client_id=client_id)
                         response_text = "I have cleared all your saved long-term memories."
                     except Exception as e:
                         print(f"[ORCHESTRATOR] Error clearing memories: {e}", flush=True)
@@ -619,8 +622,8 @@ class Orchestrator:
                 key = action_data.get("key", "note")
                 value = action_data.get("value", "")
                 try:
-                    existing = self.memory_manager.get_memory_by_key(category, key)
-                    saved_id = self.memory_manager.upsert_memory(category=category, key=key, value=value)
+                    existing = self.memory_manager.get_memory_by_key(category, key, client_id=client_id)
+                    saved_id = self.memory_manager.upsert_memory(category=category, key=key, value=value, client_id=client_id)
                     if not saved_id:
                         raise RuntimeError("Memory store did not return a valid record ID.")
                     display_key = key.replace("favorite_", "favorite ").replace("_", " ")
@@ -655,9 +658,9 @@ class Orchestrator:
                     if key:
                         entry = None
                         if category:
-                            entry = self.memory_manager.get_memory_by_key(category, key)
+                            entry = self.memory_manager.get_memory_by_key(category, key, client_id=client_id)
                         if not entry:
-                            for m in self.memory_manager.list_memories():
+                            for m in self.memory_manager.list_memories(client_id=client_id):
                                 if m.key.lower() == key.lower():
                                     entry = m
                                     break
@@ -675,7 +678,7 @@ class Orchestrator:
                             response_text = "I don't have any saved memories about that yet."
 
                     elif category:
-                        entries = self.memory_manager.list_memories(category=category)
+                        entries = self.memory_manager.list_memories(category=category, client_id=client_id)
                         if not entries:
                             response_text = f"I don't have any saved memories about your {category}s yet."
                         else:
@@ -690,7 +693,7 @@ class Orchestrator:
                             response_text = f"Here is what I remember about your {category}s: {facts_str}."
 
                     else:
-                        entries = self.memory_manager.list_memories()
+                        entries = self.memory_manager.list_memories(client_id=client_id)
                         if not entries:
                             response_text = "I don't have any saved memories about you yet."
                         else:
@@ -721,7 +724,7 @@ class Orchestrator:
                 val = action_data.get("value")
                 target = action_data.get("target")
                 try:
-                    entries = self.memory_manager.list_memories()
+                    entries = self.memory_manager.list_memories(client_id=client_id)
                     matches = []
                     if key:
                         for m in entries:
@@ -741,7 +744,7 @@ class Orchestrator:
                         response_text = "I don't have any saved memory about that."
                     elif len(matches) == 1:
                         target_entry = matches[0]
-                        self.memory_manager.forget(target_entry.id)
+                        self.memory_manager.forget(target_entry.id, client_id=client_id)
                         dk = target_entry.key.replace("favorite_", "favorite ").replace("_", " ")
                         response_text = f"I have forgotten your {dk}."
                     else:
@@ -950,17 +953,23 @@ class Orchestrator:
             if isinstance(client_type, str) and client_type.strip()
             else "legacy"
         )
-        if (
-            (session_id is not None or client_id is not None)
-            and self.memory_manager
-            and hasattr(self.memory_manager, "register_session")
-        ):
+        if (session_id is not None or client_id is not None) and self.memory_manager:
             try:
-                self.memory_manager.register_session(
-                    session_id=active_session_id,
-                    client_id=active_client_id,
-                    client_type=active_client_type,
-                )
+                if hasattr(self.memory_manager, "authorize_session"):
+                    self.memory_manager.authorize_session(
+                        session_id=active_session_id,
+                        client_id=active_client_id,
+                        client_type=active_client_type,
+                        allow_create=True,
+                    )
+                elif hasattr(self.memory_manager, "register_session"):
+                    self.memory_manager.register_session(
+                        session_id=active_session_id,
+                        client_id=active_client_id,
+                        client_type=active_client_type,
+                    )
+            except SessionOwnershipError:
+                raise
             except Exception as e:
                 print(f"[ORCHESTRATOR] Session registration warning: {e}", flush=True)
         turn_recorded = False
@@ -1030,6 +1039,7 @@ class Orchestrator:
                 text=text,
                 intent_result=intent_result,
                 session_id=active_session_id,
+                client_id=active_client_id,
                 img_path=img_path,
                 record_turn_func=_record_completed_turn,
             )
@@ -1176,6 +1186,7 @@ class Orchestrator:
                         include_conversation=self.chat_memory,
                         include_memories=True,
                         session_id=active_session_id,
+                        client_id=active_client_id,
                     )
                 except Exception as e:
                     print(f"[ORCHESTRATOR] Failed to retrieve conversation context: {e}", flush=True)

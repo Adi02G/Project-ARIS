@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ARIS — Artificial Responsive Intelligence System</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" aria-hidden="true"></div>
+        <div>
+          <h1>ARIS</h1>
+          <p class="subtitle">Artificial Responsive Intelligence System</p>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <div id="backend-badge" class="pill pill-warn">
+          <span class="pill-dot"></span>
+          <span>Backend: Connecting…</span>
+        </div>
+        <div id="device-badge" class="pill pill-muted">
+          <span class="pill-dot"></span>
+          <span>ESP32-S3: Offline</span>
+        </div>
+        <button id="audio-toggle-btn" class="btn-ghost" type="button" title="Toggle browser audio playback">
+          🔊 Browser Audio: ON
+        </button>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- Left Column: Animated Face, Mood & Hardware Telemetry -->
+      <section class="face-panel card" aria-label="ARIS Face and Status">
+        <div id="face-stage" class="face-stage state-idle expr-neutral">
+          <div class="pulse-ring" aria-hidden="true"></div>
+          <svg id="aris-face" class="aris-face" viewBox="0 0 240 150" role="img" aria-label="ARIS animated face">
+            <!-- Brows -->
+            <path id="brow-left" class="brow" d="M 52 38 Q 74 34 96 38" />
+            <path id="brow-right" class="brow" d="M 144 38 Q 166 34 188 38" />
+
+            <!-- Eyes -->
+            <g id="eye-left-group" class="eye-group">
+              <rect id="eye-left" class="eye" x="56" y="48" width="36" height="36" rx="14" />
+              <circle id="pupil-left" class="pupil" cx="74" cy="66" r="6" />
+            </g>
+            <g id="eye-right-group" class="eye-group">
+              <rect id="eye-right" class="eye" x="148" y="48" width="36" height="36" rx="14" />
+              <circle id="pupil-right" class="pupil" cx="166" cy="66" r="6" />
+            </g>
+
+            <!-- Mouth -->
+            <path id="aris-mouth" class="mouth" d="M 96 112 Q 120 116 144 112" />
+          </svg>
+
+          <div id="activity-bars" class="activity-bars" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+
+        <div class="mood-readout">
+          <div class="readout-item">
+            <span class="label">State</span>
+            <strong id="state-label">IDLE</strong>
+          </div>
+          <div class="readout-item">
+            <span class="label">Mood / OLED</span>
+            <strong id="expression-label">neutral</strong>
+          </div>
+        </div>
+
+        <div class="telemetry-card">
+          <h2>Hardware Telemetry (ESP32-S3)</h2>
+          <dl class="telemetry-grid">
+            <dt>Device ID</dt><dd id="dev-id">—</dd>
+            <dt>Wi-Fi RSSI</dt><dd id="dev-rssi">—</dd>
+            <dt>Battery</dt><dd id="dev-battery">—</dd>
+            <dt>Reconnects</dt><dd id="dev-reconnects">0</dd>
+          </dl>
+        </div>
+
+        <div class="media-card" id="media-card">
+          <div class="media-card-head">
+            <h2>Music Player (PC Speakers)</h2>
+            <span id="media-state-pill" class="media-state-pill">IDLE</span>
+          </div>
+          <div class="media-track-row">
+            <img id="media-thumb" class="media-thumb" alt="Track cover" hidden />
+            <div class="media-meta">
+              <div id="media-title" class="media-title">No music playing</div>
+              <div id="media-artist" class="media-artist">Type "play &lt;song&gt;" or search below</div>
+            </div>
+          </div>
+          <form id="media-play-form" class="media-play-form" autocomplete="off">
+            <input
+              id="media-query-input"
+              class="media-input"
+              type="text"
+              placeholder="Song title or artist…"
+              maxlength="300"
+              aria-label="Play song"
+            />
+            <button id="media-play-btn" class="btn-primary media-btn-sm" type="submit">▶ Play</button>
+          </form>
+          <div class="media-controls">
+            <button id="media-pause-btn" class="btn-ghost media-btn-sm" type="button" disabled>⏸ Pause</button>
+            <button id="media-resume-btn" class="btn-ghost media-btn-sm" type="button" disabled>▶ Resume</button>
+            <button id="media-stop-btn" class="btn-ghost media-btn-sm" type="button" disabled>⏹ Stop</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Real-Time Synchronized Chat & Voice Input -->
+      <section class="chat-panel card" aria-label="Conversation">
+        <div class="chat-header">
+          <div>
+            <h2>Live Conversation</h2>
+            <p class="chat-hint">Synchronized across Browser Web UI and ESP32-S3</p>
+          </div>
+          <button id="clear-ui-btn" class="btn-ghost" type="button">Clear View</button>
+        </div>
+
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite">
+          <div class="empty-state" id="empty-state">
+            Type a message or hold/click the microphone to talk with ARIS.
+          </div>
+        </div>
+
+        <div id="vision-attachment-bar" class="vision-attachment-bar" hidden>
+          <span id="vision-file-name" class="vision-file-name"></span>
+          <button id="vision-clear-btn" class="btn-ghost media-btn-sm" type="button">✕</button>
+        </div>
+
+        <form id="chat-form" class="composer" autocomplete="off">
+          <button
+            id="mic-btn"
+            class="btn-mic"
+            type="button"
+            title="Start or stop browser microphone recording"
+            aria-pressed="false"
+          >
+            🎙️ <span id="mic-btn-label">Speak</span>
+          </button>
+
+          <button
+            id="vision-btn"
+            class="btn-ghost"
+            type="button"
+            title="Attach an image for Moondream vision analysis"
+          >
+            📷
+          </button>
+          <input id="vision-file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+
+          <input
+            id="chat-input"
+            class="chat-input"
+            type="text"
+            placeholder="Message ARIS or ask about an image…"
+            maxlength="2000"
+            aria-label="Message ARIS"
+          />
+
+          <button id="send-btn" class="btn-primary" type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <audio id="aris-audio-player" hidden></audio>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -742,9 +742,29 @@ class AudioAgent:
                 return transcription.strip()
             else:
                 if self._whisper_model is None:
+                    os.environ.setdefault("MKL_DISABLE_FAST_MM", "1")
+                    os.environ.setdefault("MKL_NUM_THREADS", "1")
                     from faster_whisper import WhisperModel
                     print("[AUDIO_AGENT] Loading Faster-Whisper (tiny.en)...", flush=True)
-                    self._whisper_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
+                    for threads in (1, 2):
+                        try:
+                            self._whisper_model = WhisperModel(
+                                "tiny.en",
+                                device="cpu",
+                                compute_type="int8",
+                                cpu_threads=threads,
+                                local_files_only=True,
+                            )
+                            break
+                        except Exception:
+                            self._whisper_model = None
+                    if self._whisper_model is None:
+                        self._whisper_model = WhisperModel(
+                            "tiny.en",
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=1,
+                        )
 
                 vad_params = {"threshold": self.vad_threshold} if self.vad_threshold is not None else None
                 segments, _ = self._whisper_model.transcribe(
@@ -975,6 +995,9 @@ def synthesize_wav(
     sample_rate = AudioAgent.get_voice_model_sample_rate(voice_model, default_rate=22050)
 
     cmd = [piper_bin, "--model", voice_model, "--output-raw"]
+    piper_env = os.environ.copy()
+    piper_env.setdefault("OPENBLAS_NUM_THREADS", "1")
+    piper_env.setdefault("OMP_NUM_THREADS", "1")
     proc = None
     try:
         proc = subprocess.Popen(
@@ -982,6 +1005,7 @@ def synthesize_wav(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=piper_env,
         )
         stdout_data, stderr_data = proc.communicate(
             input=clean.encode("utf-8") + b"\n",

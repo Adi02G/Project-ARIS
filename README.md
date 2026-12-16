@@ -24,8 +24,9 @@
 * **Persistent Memory & Privacy Guard ([`memory/`](memory/)):** SQLite WAL database (`data/aris_memory.db`, schema v2) with session-scoped conversation history (`sessions` + `conversations`), explicit memory commands, background `FactExtractor`, isolated `sensor_events` storage, and a centralized `MemoryPrivacyGuard` blocking passwords, API keys, financial numbers, and government IDs.
 * **Task Planning Foundation ([`task/`](task/)):** Deterministic 2-step `CompoundDecomposer`, `PlanExecutor` (monotonic timeouts, cooperative cancellation, worker caps), and `RealHandlerAdapter` (disabled by default via `planner_enabled=False`).
 
-### 3. ARIS 2.0 Physical Clients ([`firmware/`](firmware/))
-* **ESP32-S3 Client ([`firmware/esp32_s3_aris/esp32_s3_aris.ino`](firmware/esp32_s3_aris/esp32_s3_aris.ino)):** Wi-Fi connectivity, `GET /health` polling, OV3660 JPEG capture & upload to `POST /v1/vision`, and INMP441 I2S microphone 16kHz 16-bit mono WAV capture into PSRAM (`D1.1–D3.2` implemented; `/v1/transcribe` -> `/v1/chat` -> `/v1/synthesize` + I2S speaker playback pending).
+### 3. Web UI, Synchronized Backend & ESP32-S3 Client ([`backend/`](backend/), [`firmware/`](firmware/))
+* **Unified Web UI & WebSocket Backend ([`backend/server.py`](backend/server.py), [`backend/static/`](backend/static/)):** Responsive browser UI at `GET /` with real-time `/ws/web` chat, animated 10-mood ARIS face, 16 kHz browser WAV microphone capture, Faster-Whisper STT (`/api/audio/turn`), Piper TTS streaming/Range playback (`/api/audio/{id}.wav`), and live ESP32-S3 device telemetry (`/ws/device`).
+* **ESP32-S3 Client ([`firmware/esp32_s3_aris/`](firmware/esp32_s3_aris/)):** Upgraded firmware for SH1106 128x64 OLED (`SDA=8, SCL=9`) with 10 animated expressions, INMP441 I2S microphone (`WS=4, SCK=5, SD=6`, `16000 Hz`), MAX98357A I2S speaker (`DIN=7, BCLK=15, LRC=16`), half-duplex I2S audio turn upload (`/api/audio/turn`), streamed WAV playback, and `/ws/device` synchronization (software/simulator verified; physical hardware flash pending).
 * **ESP32-WROOM Sensor Client:** Server-side ingestion (`POST /v1/sensors/events`), scoped `esp32_wroom` auth (`sensors:write`), and SQLite `sensor_events` storage are implemented; microcontroller firmware is pending.
 
 ---
@@ -35,15 +36,17 @@
 ```text
 be-more-agent/
 ├── agent.py                     # Desktop GUI + wake-word + voice lifecycle entry point
-├── server.py                    # Headless FastAPI server entry point (ARIS 2.0)
+├── server.py                    # Headless REST API server entry point (ARIS 2.0)
 ├── config.json                  # Model, audio, search, and media settings
 ├── TRACKER.md                   # Single-source-of-truth phase roadmap, issues & changelog
 ├── requirements.txt             # Core Python dependencies
 ├── requirements-api.txt         # FastAPI / Uvicorn / python-multipart dependencies
 ├── run_aris_desktop.bat         # Windows desktop launcher
+├── run_aris_web.bat             # Windows Web UI & ESP32-S3 backend launcher
 ├── run_live_tests.bat           # Windows live microphone verification launcher
 ├── run_tests_B_and_C.bat        # Windows live microphone tests B & C launcher
 ├── run_hearing_diagnostic.bat   # Audio hearing quality diagnostic launcher
+├── backend/                     # Synchronized FastAPI + WebSocket backend, audio service & static Web UI
 ├── api/                         # FastAPI routes, Pydantic schemas, auth/lock adapters
 ├── agents/                      # AudioAgent, VisionAgent, MediaAgent, InternetAgent
 ├── core/                        # Orchestrator, IntentRouter, LLMManager, StateManager, OCR, VisionModel
@@ -104,6 +107,13 @@ Launch via [`run_aris_desktop.bat`](run_aris_desktop.bat) (Windows) or directly:
 * Press **`Space`** to interrupt ARIS while speaking or thinking.
 * Click anywhere on the face to toggle the HUD transcript overlay.
 * Press **`F11`** to toggle fullscreen / windowed mode, and **`Esc`** to exit cleanly.
+
+### Web UI & Synchronized ESP32-S3 Backend (`backend/server.py`)
+Launch via [`run_aris_web.bat`](run_aris_web.bat) (Windows) or directly:
+```powershell
+.\venv\Scripts\python.exe -m backend.server
+```
+Open **`http://127.0.0.1:8000`** in Chrome/Edge for the ARIS Web UI (real-time text chat, browser 16 kHz microphone input, Piper audio responses, animated ARIS mood indicator, and live ESP32-S3 telemetry via `/ws/web` and `/ws/device`). See [`backend/README.md`](backend/README.md) for API and WebSocket details.
 
 ### Headless API Server Mode (`server.py`)
 `server.py` binds to `127.0.0.1:8000` by default. Non-loopback LAN binding (`--host 0.0.0.0`) explicitly requires `--lan` (or `ARIS_ALLOW_LAN=true`) **and** a non-empty `ARIS_API_KEY` (or `--api-key` / `ARIS_CLIENT_KEYS`).
@@ -166,11 +176,9 @@ All authenticated endpoints require the `X-ARIS-API-Key` HTTP header when authen
 
 ## 🔌 ESP32-S3 Firmware ([`firmware/esp32_s3_aris/`](firmware/esp32_s3_aris/))
 
-1. Target board: **ESP32-S3 N16R8** (16 MB Flash, OPI PSRAM) with OV3660 camera and INMP441 I2S microphone.
-2. Create a local `firmware/esp32_s3_aris/secrets.h` (git-ignored by `firmware/esp32_s3_aris/.gitignore`) defining `WIFI_SSID`, `WIFI_PASSWORD`, and `ARIS_API_KEY`.
-3. Update `ARIS_HEALTH_URL` and `ARIS_VISION_URL` in `esp32_s3_aris.ino` to your laptop's LAN IP, flash via Arduino IDE, and use Serial Monitor commands:
-   * `c` — Capture a VGA JPEG frame and upload it to `POST /v1/vision`.
-   * `m` — Record a 5-second 16kHz 16-bit mono WAV sample from the INMP441 mic to PSRAM and print audio diagnostics.
+1. Target board: **ESP32-S3 N16R8** (`16MB` Flash, `OPI PSRAM`) with **SH1106 128x64 OLED** (`SDA=8, SCL=9`), **INMP441 mic** (`WS=4, SCK=5, SD=6`), and **MAX98357A speaker** (`DIN=7, BCLK=15, LRC=16`).
+2. Copy [`firmware/esp32_s3_aris/secrets.example.h`](firmware/esp32_s3_aris/secrets.example.h) to local `firmware/esp32_s3_aris/secrets.h` (git-ignored) and set `WIFI_SSID`, `WIFI_PASSWORD`, `ARIS_SERVER_HOST` (your Windows PC LAN IP), `ARIS_SERVER_PORT` (`8000`), and `ARIS_DEVICE_ID`.
+3. Follow the Arduino IDE board setup, library installation (`U8g2`, `WebSockets`, `ArduinoJson`), compile/upload steps, and serial monitor controls (`BOOT` / `r`, `e`, `t`, `h`) in [`firmware/esp32_s3_aris/README.md`](firmware/esp32_s3_aris/README.md).
 
 ---
 
@@ -184,6 +192,9 @@ Automated suites live in [`scratch/`](scratch/) and can be run with `unittest`:
 
 # API Endpoints & Multi-Client Isolation
 .\venv\Scripts\python.exe -m unittest scratch.test_api_endpoints scratch.test_stage_a_isolation scratch.test_stage_b_desktop_memory scratch.test_stage_c1_storage scratch.test_stage_c2_session_isolation scratch.test_stage_c3_api_isolation
+
+# Web UI, Backend, ESP32-S3 Simulator & Real Audio/Agent E2E
+.\venv\Scripts\python.exe -m unittest -v backend.tests.test_phase1_backend backend.tests.test_phase1_5_live backend.tests.test_phase2_to_6_e2e
 
 # Task Planning, Media, Vision, Routing & Safety
 .\venv\Scripts\python.exe -m unittest scratch.test_task_execution_engine scratch.test_headless_tts scratch.test_voice_lifecycle_fixes scratch.test_vision_memory_safety scratch.test_search_relevance_gate

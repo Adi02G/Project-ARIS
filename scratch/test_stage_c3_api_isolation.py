@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 import unittest
 
 from fastapi.testclient import TestClient
@@ -86,6 +87,10 @@ class TestStageC3ApiIsolation(unittest.TestCase):
     }
 
     def setUp(self):
+        self._env_patch = patch.dict(os.environ, {"ARIS_CLIENT_KEYS": "", "ARIS_API_KEY": ""})
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+
         self.tmp_dir = tempfile.TemporaryDirectory(prefix="aris_stage_c3_")
         self.db_path = os.path.join(self.tmp_dir.name, "stage_c3_test.db")
         self.store = SQLiteMemoryStore(db_path=self.db_path)

@@ -13,9 +13,11 @@ from typing import Any, Dict, List, Optional
 from memory.memory_interface import (
     BaseMemoryStore,
     ConversationTurn,
+    DEFAULT_CLIENT_ID,
     DEFAULT_SESSION_ID,
     MemoryEntry,
     SensorEvent,
+    SessionOwnershipError,
     SessionRecord,
 )
 
@@ -65,39 +67,26 @@ class MockMemoryStore(BaseMemoryStore):
             self._memories[assigned_id] = stored_entry
             return assigned_id
 
-    def get_memory(self, memory_id: int) -> Optional[MemoryEntry]:
-        """Retrieve a stored memory entry by ID.
-
-        Args:
-            memory_id: Integer primary key.
-
-        Returns:
-            Optional[MemoryEntry]: Deep copy of stored entry if found, or None.
-        """
+    def get_memory(self, memory_id: int, client_id: Optional[str] = None) -> Optional[MemoryEntry]:
+        """Retrieve a stored memory entry by ID, optionally scoped to owner client_id."""
         with self._lock:
             entry = self._memories.get(memory_id)
-            return deepcopy(entry) if entry is not None else None
+            if entry is None:
+                return None
+            if client_id is not None and entry.client_id != client_id.strip():
+                return None
+            return deepcopy(entry)
 
-    def update_memory(self, entry: MemoryEntry) -> bool:
-        """Update an existing memory entry matching entry.id.
-
-        Preserves original created_at timestamp while updating updated_at.
-
-        Args:
-            entry: MemoryEntry containing modified data and an existing entry.id.
-
-        Returns:
-            bool: True if entry existed and was updated, False otherwise.
-
-        Raises:
-            ValueError: If entry.id is None.
-        """
+    def update_memory(self, entry: MemoryEntry, client_id: Optional[str] = None) -> bool:
+        """Update an existing memory entry matching entry.id (and optional owner client_id)."""
         with self._lock:
             if entry.id is None:
                 raise ValueError("Cannot update MemoryEntry without a valid id.")
 
             existing = self._memories.get(entry.id)
             if existing is None:
+                return False
+            if client_id is not None and existing.client_id != client_id.strip():
                 return False
 
             updated = deepcopy(entry)
@@ -109,58 +98,53 @@ class MockMemoryStore(BaseMemoryStore):
             self._memories[entry.id] = updated
             return True
 
-    def delete_memory(self, memory_id: int) -> bool:
-        """Delete a memory entry by ID.
-
-        Args:
-            memory_id: ID of the entry to remove.
-
-        Returns:
-            bool: True if entry was removed, False if it was not found.
-        """
+    def delete_memory(self, memory_id: int, client_id: Optional[str] = None) -> bool:
+        """Delete a memory entry by ID, optionally scoped to owner client_id."""
         with self._lock:
-            if memory_id in self._memories:
-                del self._memories[memory_id]
-                return True
-            return False
+            existing = self._memories.get(memory_id)
+            if existing is None:
+                return False
+            if client_id is not None and existing.client_id != client_id.strip():
+                return False
+            del self._memories[memory_id]
+            return True
 
-    def list_memories(self, category: Optional[str] = None) -> List[MemoryEntry]:
-        """Return stored memories, optionally filtered by category.
-
-        Args:
-            category: Optional string to filter entries by category (case-insensitive).
-
-        Returns:
-            List[MemoryEntry]: Deep copies of matching MemoryEntry instances.
-        """
+    def list_memories(
+        self,
+        category: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> List[MemoryEntry]:
+        """Return stored memories, optionally filtered by category and/or owner client_id."""
         with self._lock:
             results: List[MemoryEntry] = []
             normalized_cat = category.strip().lower() if category else None
+            normalized_client = client_id.strip() if client_id is not None else None
 
             for entry in self._memories.values():
-                if normalized_cat is None or entry.category == normalized_cat:
+                if (normalized_cat is None or entry.category == normalized_cat) and (
+                    normalized_client is None or entry.client_id == normalized_client
+                ):
                     results.append(deepcopy(entry))
             return results
 
-    def clear_memories(self, category: Optional[str] = None) -> int:
-        """Clear long-term memories. Leaves conversation history intact.
-
-        Args:
-            category: Optional category filter. If None, clears all memories.
-
-        Returns:
-            int: Number of memory entries removed.
-        """
+    def clear_memories(
+        self,
+        category: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> int:
+        """Clear long-term memories. Leaves conversation history intact."""
         with self._lock:
-            if category is None:
+            normalized_cat = category.strip().lower() if category is not None else None
+            normalized_client = client_id.strip() if client_id is not None else None
+            if normalized_cat is None and normalized_client is None:
                 count = len(self._memories)
                 self._memories.clear()
                 return count
 
-            normalized_cat = category.strip().lower()
             ids_to_remove = [
                 mid for mid, entry in self._memories.items()
-                if entry.category == normalized_cat
+                if (normalized_cat is None or entry.category == normalized_cat)
+                and (normalized_client is None or entry.client_id == normalized_client)
             ]
             for mid in ids_to_remove:
                 del self._memories[mid]
@@ -171,15 +155,26 @@ class MockMemoryStore(BaseMemoryStore):
     # =========================================================================
 
     def save_conversation_turn(self, turn: ConversationTurn) -> int:
-        """Append a complete user <-> assistant conversation turn.
-
-        Args:
-            turn: ConversationTurn instance to record.
-
-        Returns:
-            int: Unique turn ID assigned to the turn.
-        """
+        """Append a complete user <-> assistant conversation turn with ownership check."""
         with self._lock:
+            existing = self._sessions.get(turn.session_id)
+            if existing is not None:
+                if existing.client_id != turn.client_id:
+                    raise SessionOwnershipError(
+                        f"Access denied: session '{turn.session_id}' belongs to another client."
+                    )
+                existing.last_active_at = time.time()
+            else:
+                now = time.time()
+                self._sessions[turn.session_id] = SessionRecord(
+                    session_id=turn.session_id,
+                    client_id=turn.client_id,
+                    client_type="legacy" if turn.client_id == DEFAULT_CLIENT_ID else "api_client",
+                    created_at=now,
+                    last_active_at=now,
+                    metadata={},
+                )
+
             stored_turn = deepcopy(turn)
             if stored_turn.id is None:
                 assigned_id = self._next_turn_id
@@ -197,21 +192,50 @@ class MockMemoryStore(BaseMemoryStore):
         self,
         limit: int = 10,
         session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> List[ConversationTurn]:
         """Retrieve up to limit most recent conversation turns for a session."""
         with self._lock:
             if limit <= 0:
                 return []
             target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
-            session_turns = [t for t in self._conversation if t.session_id == target_session]
+            if client_id is not None:
+                clean_client = client_id.strip()
+                existing = self._sessions.get(target_session)
+                if existing is not None and existing.client_id != clean_client:
+                    raise SessionOwnershipError(
+                        f"Access denied: session '{target_session}' belongs to another client."
+                    )
+                session_turns = [
+                    t for t in self._conversation
+                    if t.session_id == target_session and t.client_id == clean_client
+                ]
+            else:
+                session_turns = [t for t in self._conversation if t.session_id == target_session]
             slice_turns = session_turns[-limit:]
             return [deepcopy(t) for t in slice_turns]
 
-    def clear_conversation(self, session_id: Optional[str] = None) -> int:
-        """Clear conversation turns for a session. Leaves other sessions and memories intact."""
+    def clear_conversation(
+        self,
+        session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> int:
+        """Clear conversation turns for a session. Enforces ownership when client_id is supplied."""
         with self._lock:
             target_session = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
-            kept = [t for t in self._conversation if t.session_id != target_session]
+            if client_id is not None:
+                clean_client = client_id.strip()
+                existing = self._sessions.get(target_session)
+                if existing is not None and existing.client_id != clean_client:
+                    raise SessionOwnershipError(
+                        f"Access denied: session '{target_session}' belongs to another client."
+                    )
+                kept = [
+                    t for t in self._conversation
+                    if not (t.session_id == target_session and t.client_id == clean_client)
+                ]
+            else:
+                kept = [t for t in self._conversation if t.session_id != target_session]
             removed = len(self._conversation) - len(kept)
             self._conversation = kept
             return removed
@@ -231,6 +255,10 @@ class MockMemoryStore(BaseMemoryStore):
             now = time.time()
             existing = self._sessions.get(session_id)
             if existing is not None:
+                if existing.client_id != client_id.strip():
+                    raise SessionOwnershipError(
+                        f"Access denied: session '{session_id}' belongs to another client."
+                    )
                 existing.last_active_at = now
                 if metadata:
                     existing.metadata.update(metadata)

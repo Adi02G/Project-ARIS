@@ -18,6 +18,8 @@ from memory.memory_interface import (
     DEFAULT_SESSION_ID,
     MemoryEntry,
     SensorEvent,
+    SessionNotFoundError,
+    SessionOwnershipError,
     SessionRecord,
 )
 from memory.privacy_guard import MemoryPrivacyGuard, PrivacyViolationError
@@ -25,6 +27,56 @@ from memory.privacy_guard import MemoryPrivacyGuard, PrivacyViolationError
 logger = logging.getLogger("ARIS.MemoryManager")
 
 DEFAULT_CONTEXT_TURNS = 10
+
+
+def authorize_session(
+    store_or_manager: Any,
+    session_id: Optional[str],
+    client_id: Optional[str],
+    client_type: str = "api_client",
+    allow_create: bool = False,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> SessionRecord:
+    """Shared session ownership validation helper across API, bridge, orchestrator, and memory layers.
+
+    - Rejects empty client_id or empty session_id.
+    - Rejects access if session_id is already owned by a different client_id (raises SessionOwnershipError).
+    - Rejects unknown/unregistered sessions when allow_create=False (raises SessionNotFoundError).
+    - Registers new sessions under the verified client_id when allow_create=True.
+    """
+    clean_sid = session_id.strip() if isinstance(session_id, str) else ""
+    clean_cid = client_id.strip() if isinstance(client_id, str) else ""
+    clean_ctype = client_type.strip() if isinstance(client_type, str) and client_type.strip() else "api_client"
+
+    if not clean_sid:
+        raise ValueError("session_id cannot be empty.")
+    if not clean_cid:
+        raise ValueError("Authenticated client_id is required.")
+
+    existing = store_or_manager.get_session(clean_sid)
+    if existing is not None:
+        if existing.client_id != clean_cid:
+            raise SessionOwnershipError(
+                f"Access denied: session '{clean_sid}' belongs to another client."
+            )
+        if allow_create:
+            return store_or_manager.register_session(
+                session_id=clean_sid,
+                client_id=clean_cid,
+                client_type=clean_ctype,
+                metadata=metadata,
+            )
+        return existing
+
+    if not allow_create:
+        raise SessionNotFoundError(f"Session '{clean_sid}' is not registered.")
+
+    return store_or_manager.register_session(
+        session_id=clean_sid,
+        client_id=clean_cid,
+        client_type=clean_ctype,
+        metadata=metadata,
+    )
 
 
 class MemoryManager:
@@ -136,12 +188,16 @@ class MemoryManager:
                     reason=asst_reason,
                 )
 
+            sid = session_id or DEFAULT_SESSION_ID
+            cid = client_id or DEFAULT_CLIENT_ID
+            authorize_session(self._store, sid, cid, allow_create=True)
+
             kwargs: Dict[str, Any] = {
                 "user_message": user_message,
                 "assistant_message": assistant_message,
                 "metadata": metadata or {},
-                "session_id": session_id or DEFAULT_SESSION_ID,
-                "client_id": client_id or DEFAULT_CLIENT_ID,
+                "session_id": sid,
+                "client_id": cid,
             }
             if timestamp is not None:
                 kwargs["timestamp"] = timestamp
@@ -149,19 +205,67 @@ class MemoryManager:
             turn = ConversationTurn(**kwargs)
             return self._store.save_conversation_turn(turn)
 
+    def authorize_session(
+        self,
+        session_id: Optional[str],
+        client_id: Optional[str],
+        client_type: str = "api_client",
+        allow_create: bool = False,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> SessionRecord:
+        """Validate session ownership or safely create an unregistered session for the verified owner."""
+        with self._lock:
+            return authorize_session(
+                self._store,
+                session_id=session_id,
+                client_id=client_id,
+                client_type=client_type,
+                allow_create=allow_create,
+                metadata=metadata,
+            )
+
     def get_recent_conversation(
         self,
         limit: Optional[int] = None,
         session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> List[ConversationTurn]:
-        """Retrieve recent conversation turns for a session in chronological order."""
+        """Retrieve recent conversation turns for a session, validating ownership when client_id is given."""
         with self._lock:
             effective_limit = self._default_context_turns if limit is None else limit
+            if client_id is not None:
+                target_sid = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
+                existing = self._store.get_session(target_sid)
+                if existing is not None and existing.client_id != client_id.strip():
+                    raise SessionOwnershipError(
+                        f"Access denied: session '{target_sid}' belongs to another client."
+                    )
+                if existing is None:
+                    return []
+                return self._store.get_recent_conversation(
+                    limit=effective_limit,
+                    session_id=target_sid,
+                    client_id=client_id.strip(),
+                )
             return self._store.get_recent_conversation(limit=effective_limit, session_id=session_id)
 
-    def clear_conversation(self, session_id: Optional[str] = None) -> int:
-        """Clear conversation history for a session. Leaves other sessions and memories intact."""
+    def clear_conversation(
+        self,
+        session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> int:
+        """Clear conversation history for a session after validating ownership when client_id is given."""
         with self._lock:
+            if client_id is not None:
+                target_sid = (session_id or DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
+                existing = self._store.get_session(target_sid)
+                if existing is not None and existing.client_id != client_id.strip():
+                    raise SessionOwnershipError(
+                        f"Access denied: session '{target_sid}' belongs to another client."
+                    )
+                if existing is None:
+                    return 0
+                return self._store.clear_conversation(session_id=target_sid, client_id=client_id.strip())
             return self._store.clear_conversation(session_id=session_id)
 
     def register_session(
@@ -236,6 +340,7 @@ class MemoryManager:
         confidence: float = 1.0,
         metadata: Optional[Dict[str, Any]] = None,
         entry_id: Optional[int] = None,
+        client_id: Optional[str] = None,
     ) -> int:
         """Persist a structured long-term memory candidate.
 
@@ -273,43 +378,36 @@ class MemoryManager:
                 confidence=confidence,
                 metadata=metadata or {},
                 id=entry_id,
+                client_id=client_id or DEFAULT_CLIENT_ID,
             )
             return self._store.save_memory(entry)
 
-    def get_memory(self, memory_id: int) -> Optional[MemoryEntry]:
-        """Retrieve a long-term memory by its integer ID.
-
-        Args:
-            memory_id: Positive integer ID.
-
-        Returns:
-            Optional[MemoryEntry]: The entry if found, or None.
-        """
+    def get_memory(self, memory_id: int, client_id: Optional[str] = None) -> Optional[MemoryEntry]:
+        """Retrieve a long-term memory by its integer ID."""
         with self._lock:
+            if client_id is not None:
+                return self._store.get_memory(memory_id, client_id=client_id)
             return self._store.get_memory(memory_id)
 
-    def get_memory_by_key(self, category: str, key: str) -> Optional[MemoryEntry]:
-        """Retrieve the first matching long-term memory by category and key.
-
-        Args:
-            category: Category name (case-insensitive).
-            key: Key name (case-insensitive match).
-
-        Returns:
-            Optional[MemoryEntry]: Matching entry if found, or None.
-        """
+    def get_memory_by_key(
+        self,
+        category: str,
+        key: str,
+        client_id: Optional[str] = None,
+    ) -> Optional[MemoryEntry]:
+        """Retrieve the first matching long-term memory by category, key, and optional client_id."""
         with self._lock:
             if not category or not key:
                 return None
 
             normalized_key = key.strip().lower()
-            candidates = self._store.list_memories(category=category)
+            candidates = self.list_memories(category=category, client_id=client_id)
             for entry in candidates:
                 if entry.key.strip().lower() == normalized_key:
                     return entry
             return None
 
-    def update_memory(self, entry: MemoryEntry) -> bool:
+    def update_memory(self, entry: MemoryEntry, client_id: Optional[str] = None) -> bool:
         """Update an existing memory entry.
 
         Validates updated entry against centralized MemoryPrivacyGuard before persistence.
@@ -333,6 +431,8 @@ class MemoryManager:
                     reason,
                 )
                 raise PrivacyViolationError(category=entry.category, key=entry.key, reason=reason)
+            if client_id is not None:
+                return self._store.update_memory(entry, client_id=client_id)
             return self._store.update_memory(entry)
 
     def upsert_memory(
@@ -342,6 +442,7 @@ class MemoryManager:
         value: str,
         confidence: float = 1.0,
         metadata: Optional[Dict[str, Any]] = None,
+        client_id: Optional[str] = None,
     ) -> int:
         """Insert or update a memory entry by category and key.
 
@@ -375,14 +476,14 @@ class MemoryManager:
                 )
                 raise PrivacyViolationError(category=category, key=key, reason=reason)
 
-            existing = self.get_memory_by_key(category, key)
+            existing = self.get_memory_by_key(category, key, client_id=client_id)
             if existing is not None:
                 existing.value = value
                 existing.confidence = confidence
                 if metadata:
                     existing.metadata = metadata
                 existing.updated_at = time.time()
-                self.update_memory(existing)
+                self.update_memory(existing, client_id=client_id)
                 return existing.id
             else:
                 return self.remember(
@@ -391,53 +492,41 @@ class MemoryManager:
                     value=value,
                     confidence=confidence,
                     metadata=metadata,
+                    client_id=client_id,
                 )
 
-    def wipe_all_memories(self) -> int:
-        """Permanently wipe ALL durable long-term memories.
-
-        Leaves conversation history completely intact.
-
-        Returns:
-            int: Number of long-term memories deleted.
-        """
+    def wipe_all_memories(self, client_id: Optional[str] = None) -> int:
+        """Permanently wipe durable long-term memories (optionally scoped to client_id)."""
         with self._lock:
-            return self.clear_memories(category=None)
+            return self.clear_memories(category=None, client_id=client_id)
 
-    def forget(self, memory_id: int) -> bool:
-        """Delete a long-term memory by its ID.
-
-        Args:
-            memory_id: ID of the entry to remove.
-
-        Returns:
-            bool: True if entry was removed, False if not found.
-        """
+    def forget(self, memory_id: int, client_id: Optional[str] = None) -> bool:
+        """Delete a long-term memory by its ID."""
         with self._lock:
+            if client_id is not None:
+                return self._store.delete_memory(memory_id, client_id=client_id)
             return self._store.delete_memory(memory_id)
 
-    def list_memories(self, category: Optional[str] = None) -> List[MemoryEntry]:
-        """List long-term memories, optionally filtered by category.
-
-        Args:
-            category: Optional category filter string (case-insensitive).
-
-        Returns:
-            List[MemoryEntry]: Matching stored memories.
-        """
+    def list_memories(
+        self,
+        category: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> List[MemoryEntry]:
+        """List long-term memories, optionally filtered by category and/or owner client_id."""
         with self._lock:
+            if client_id is not None:
+                return self._store.list_memories(category=category, client_id=client_id)
             return self._store.list_memories(category=category)
 
-    def clear_memories(self, category: Optional[str] = None) -> int:
-        """Remove long-term memories. Leaves conversation turns intact.
-
-        Args:
-            category: Optional category to clear. If None, clears all memories.
-
-        Returns:
-            int: Number of entries removed.
-        """
+    def clear_memories(
+        self,
+        category: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> int:
+        """Remove long-term memories, optionally scoped by category and/or owner client_id."""
         with self._lock:
+            if client_id is not None:
+                return self._store.clear_memories(category=category, client_id=client_id)
             return self._store.clear_memories(category=category)
 
     # =========================================================================
@@ -448,9 +537,10 @@ class MemoryManager:
         self,
         limit: Optional[int] = None,
         session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> str:
         """Format recent conversation turns for a session into a clean, bounded text block."""
-        turns = self.get_recent_conversation(limit=limit, session_id=session_id)
+        turns = self.get_recent_conversation(limit=limit, session_id=session_id, client_id=client_id)
         if not turns:
             return ""
 
@@ -471,18 +561,10 @@ class MemoryManager:
     def format_memory_context(
         self,
         category: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> str:
-        """Format long-term memories into a deterministic, structured text block.
-
-        Entries are sorted deterministically by category, key, and ID.
-
-        Args:
-            category: Optional category filter. If None, formats all memories.
-
-        Returns:
-            str: Formatted long-term memory block, or empty string if no memories exist.
-        """
-        memories = self.list_memories(category=category)
+        """Format long-term memories into a deterministic, structured text block."""
+        memories = self.list_memories(category=category, client_id=client_id)
         if not memories:
             return ""
 
@@ -510,22 +592,9 @@ class MemoryManager:
         conversation_limit: Optional[int] = None,
         memory_category: Optional[str] = None,
         session_id: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> str:
-        """Construct a unified, deterministic context string for LLM ingestion.
-
-        Treats memory contents strictly as passive declarative data with clear
-        section delimiters to prevent accidental execution or injection.
-
-        Args:
-            include_conversation: Whether to include recent conversation turns.
-            include_memories: Whether to include long-term memory facts.
-            conversation_limit: Maximum turns to include (defaults to default_context_turns).
-            memory_category: Optional category filter for long-term memories.
-
-        Returns:
-            str: Formatted multi-section context string, or empty string if both
-                 sections are disabled or empty.
-        """
+        """Construct a unified, deterministic context string for LLM ingestion."""
         with self._lock:
             sections: List[str] = []
 
@@ -533,12 +602,13 @@ class MemoryManager:
                 conv_text = self.format_conversation_context(
                     limit=conversation_limit,
                     session_id=session_id,
+                    client_id=client_id,
                 )
                 if conv_text:
                     sections.append(conv_text)
 
             if include_memories:
-                mem_text = self.format_memory_context(category=memory_category)
+                mem_text = self.format_memory_context(category=memory_category, client_id=client_id)
                 if mem_text:
                     sections.append(mem_text)
 

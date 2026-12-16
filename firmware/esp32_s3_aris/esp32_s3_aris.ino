@@ -1,618 +1,697 @@
 /*
- * ARIS Stage D1.1 — Minimal ESP32-S3 Wi-Fi Foundation
+ * ARIS ESP32-S3 Client Firmware (Phases 3–5)
  *
  * Target Hardware:
  *   - ESP32-S3 N16R8 (16 MB Flash, 8 MB OPI PSRAM)
+ *   - SH1106 128x64 I2C OLED: SDA=GPIO 8, SCL=GPIO 9
+ *   - INMP441 I2S Microphone: WS=GPIO 4, SCK=GPIO 5, SD=GPIO 6 (16000 Hz)
+ *   - MAX98357A I2S Amplifier: DIN=GPIO 7, BCLK=GPIO 15, LRC=GPIO 16
+ *   - Built-in BOOT button (GPIO 0, active LOW) for Push-to-Talk voice capture
  *
- * Arduino IDE Settings:
- *   - Board: ESP32S3 Dev Module
- *   - Flash Size: 16MB (128Mb)
- *   - PSRAM: OPI PSRAM
- *   - USB CDC On Boot: Enabled (when using native USB port)
- *
- * Scope:
- *   - Connects to 2.4 GHz Wi-Fi using credentials in local secrets.h
- *   - Prints connection status, IP, gateway, MAC, and RSSI
- *   - Handles connection timeouts and automatic reconnection
- *   - Polls ARIS HTTP GET /health endpoint and prints status + JSON response
+ * Required Arduino Libraries:
+ *   - U8g2 (by oliver)
+ *   - WebSockets (by Markus Sattler / Links2004)
+ *   - ArduinoJson (by Benoit Blanchon, v6 or v7)
+ *   - Built-in ESP32 core libraries: WiFi, HTTPClient, Wire, ESP_I2S
  */
 
 #include <WiFi.h>
 #include <WiFiClient.h>
 #include <HTTPClient.h>
-#include "esp_camera.h"
+#include <Wire.h>
 #include <ESP_I2S.h>
+#include <WebSocketsClient.h>
+#include <ArduinoJson.h>
 #include "wav_header.h"
-#include <math.h>
-
-// Verified Keyestudio MB0184 / CAMERA_MODEL_ESP32S3_EYE pin mapping
-#define PWDN_GPIO_NUM   -1
-#define RESET_GPIO_NUM  -1
-#define XCLK_GPIO_NUM   15
-#define SIOD_GPIO_NUM   4
-#define SIOC_GPIO_NUM   5
-#define Y9_GPIO_NUM     16
-#define Y8_GPIO_NUM     17
-#define Y7_GPIO_NUM     18
-#define Y6_GPIO_NUM     12
-#define Y5_GPIO_NUM     10
-#define Y4_GPIO_NUM     8
-#define Y3_GPIO_NUM     9
-#define Y2_GPIO_NUM     11
-#define VSYNC_GPIO_NUM  6
-#define HREF_GPIO_NUM   7
-#define PCLK_GPIO_NUM   13
-
-// Verified INMP441 I2S microphone pin mapping (D3.2)
-#define MIC_I2S_SCK_PIN   1
-#define MIC_I2S_WS_PIN    2
-#define MIC_I2S_SD_PIN    21
+#include "oled_faces.h"
 
 #if __has_include("secrets.h")
   #include "secrets.h"
 #else
-  #error "Missing secrets.h! Copy secrets.example.h to secrets.h and set your Wi-Fi credentials."
+  #error "Missing secrets.h! Copy secrets.example.h to secrets.h and set your Wi-Fi and server settings."
+#endif
+
+#ifndef ARIS_SERVER_HOST
+  #define ARIS_SERVER_HOST "192.168.1.48"
+#endif
+
+#ifndef ARIS_SERVER_PORT
+  #define ARIS_SERVER_PORT 8000
+#endif
+
+#ifndef ARIS_DEVICE_ID
+  #define ARIS_DEVICE_ID "esp32-s3-1"
 #endif
 
 #ifndef ARIS_API_KEY
-  #error "Missing ARIS_API_KEY in secrets.h! Define ARIS_API_KEY for ARIS Vision API authentication."
+  #define ARIS_API_KEY ""
 #endif
 
+#ifndef ARIS_DEVICE_TOKEN
+  #define ARIS_DEVICE_TOKEN ARIS_API_KEY
+#endif
+
+// ---------------------------------------------------------------------------
+// Hardware Pin Mapping (Do NOT alter)
+// ---------------------------------------------------------------------------
+#define OLED_SDA_PIN       8
+#define OLED_SCL_PIN       9
+
+#define SPK_I2S_DIN_PIN    7
+#define SPK_I2S_BCLK_PIN   15
+#define SPK_I2S_LRC_PIN    16
+
+#define MIC_I2S_WS_PIN     4
+#define MIC_I2S_SCK_PIN    5
+#define MIC_I2S_SD_PIN     6
+
+#define PTT_BUTTON_PIN     0
+
+// ---------------------------------------------------------------------------
+// Constants & Audio Configuration
+// ---------------------------------------------------------------------------
 static const unsigned long SERIAL_BAUD = 115200;
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 20000;
-static const unsigned long WIFI_POLL_INTERVAL_MS = 500;
 static const unsigned long WIFI_RECONNECT_INTERVAL_MS = 10000;
-static const unsigned long STATUS_LOG_INTERVAL_MS = 30000;
-static const unsigned long HEALTH_CHECK_INTERVAL_MS = 30000;
-static const uint16_t HTTP_TIMEOUT_MS = 5000;
-static const uint16_t VISION_HTTP_TIMEOUT_MS = 60000;
-static const size_t MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
-static const int CAMERA_XCLK_FREQ_HZ = 20000000;
-static const int CAMERA_JPEG_QUALITY = 12;
+static const unsigned long HEARTBEAT_INTERVAL_MS = 15000;
+static const unsigned long OLED_FRAME_INTERVAL_MS = 90;
+static const uint16_t HTTP_TIMEOUT_MS = 15000;
+static const uint16_t AUDIO_TURN_TIMEOUT_MS = 45000;
+
 static const uint32_t MIC_SAMPLE_RATE_HZ = 16000;
 static const uint16_t MIC_BITS_PER_SAMPLE = 16;
 static const uint16_t MIC_CHANNELS = 1;
-static const size_t MIC_RECORD_SECONDS = 5;
-static const size_t MIC_CHUNK_SAMPLES = 512;
+static const size_t MIC_MAX_SECONDS = 6;
+static const size_t MIC_MIN_MS = 400;
+static const size_t MIC_CHUNK_SAMPLES = 256;
 
-static const char* ARIS_HEALTH_URL = "http://192.168.1.48:8000/health";
-static const char* ARIS_VISION_URL = "http://192.168.1.48:8000/v1/vision";
-static const char* ARIS_VISION_PROMPT = "Describe what you see in detail.";
-static const char* MULTIPART_BOUNDARY = "----ARISBoundary7MA4YWxkTrZu0gW";
+static const char* FIRMWARE_VERSION = "aris-s3-1.0.0";
+static const char* MULTIPART_BOUNDARY = "----ARISAudioBoundary9B3F12A";
 
-unsigned long lastReconnectAttemptMs = 0;
-unsigned long lastStatusLogMs = 0;
-unsigned long lastHealthCheckMs = 0;
-bool wasConnected = false;
-bool cameraReady = false;
-bool micReady = false;
+enum AudioMode {
+  AUDIO_IDLE = 0,
+  AUDIO_CAPTURING,
+  AUDIO_PLAYING
+};
+
+// ---------------------------------------------------------------------------
+// Global State
+// ---------------------------------------------------------------------------
+U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE, OLED_SCL_PIN, OLED_SDA_PIN);
+WebSocketsClient webSocket;
+
+// Dedicated I2S instances on separate ports, strictly mutually exclusive via audioMode
 I2SClass i2sMic(I2S_NUM_0);
+I2SClass i2sSpk(I2S_NUM_1);
 
-const char* wifiStatusToString(wl_status_t status) {
-  switch (status) {
-    case WL_IDLE_STATUS:     return "WL_IDLE_STATUS";
-    case WL_NO_SSID_AVAIL:   return "WL_NO_SSID_AVAIL (SSID not found - verify 2.4 GHz band)";
-    case WL_SCAN_COMPLETED:  return "WL_SCAN_COMPLETED";
-    case WL_CONNECTED:       return "WL_CONNECTED";
-    case WL_CONNECT_FAILED:  return "WL_CONNECT_FAILED (check Wi-Fi password or auth mode)";
-    case WL_CONNECTION_LOST: return "WL_CONNECTION_LOST";
-    case WL_DISCONNECTED:    return "WL_DISCONNECTED";
-    default:                 return "UNKNOWN_STATUS";
+volatile AudioMode audioMode = AUDIO_IDLE;
+bool oledReady = false;
+bool wsConnected = false;
+bool wasWifiConnected = false;
+
+ArisExpression currentExpr = EXPR_NEUTRAL;
+String currentStateLabel = "IDLE";
+String pendingAudioUrl = "";
+
+unsigned long lastWifiAttemptMs = 0;
+unsigned long lastHeartbeatMs = 0;
+unsigned long lastOledDrawMs = 0;
+
+// ---------------------------------------------------------------------------
+// Helper Functions
+// ---------------------------------------------------------------------------
+String buildHttpUrl(const String& path) {
+  if (path.startsWith("http://") || path.startsWith("https://")) {
+    return path;
   }
+  String url = "http://";
+  url += ARIS_SERVER_HOST;
+  url += ":";
+  url += String(ARIS_SERVER_PORT);
+  if (!path.startsWith("/")) {
+    url += "/";
+  }
+  url += path;
+  return url;
 }
 
-void printWifiDetails() {
-  Serial.println();
-  Serial.println("=== ARIS ESP32-S3 Wi-Fi Connected ===");
-  Serial.print("Status:   ");
-  Serial.println(wifiStatusToString(WiFi.status()));
-  Serial.print("SSID:     ");
-  Serial.println(WiFi.SSID());
-  Serial.print("IP:       ");
-  Serial.println(WiFi.localIP());
-  Serial.print("Gateway:  ");
-  Serial.println(WiFi.gatewayIP());
-  Serial.print("MAC:      ");
-  Serial.println(WiFi.macAddress());
-  Serial.print("RSSI:     ");
-  Serial.print(WiFi.RSSI());
-  Serial.println(" dBm");
-  Serial.println("=====================================");
+void refreshOledNow() {
+  if (!oledReady) return;
+  drawArisFace(
+    u8g2,
+    currentExpr,
+    currentStateLabel.c_str(),
+    WiFi.status() == WL_CONNECTED,
+    wsConnected,
+    millis()
+  );
 }
 
-void checkArisHealth() {
+void setLocalMood(ArisExpression expr, const char* stateText) {
+  currentExpr = expr;
+  currentStateLabel = stateText ? String(stateText) : String(expressionToLabel(expr));
+  refreshOledNow();
+}
+
+void sendWsJson(const JsonDocument& doc) {
+  if (!wsConnected) return;
+  String out;
+  serializeJson(doc, out);
+  webSocket.sendTXT(out);
+}
+
+void sendAudioEvent(const char* eventName) {
+  JsonDocument doc;
+  doc["type"] = "audio_event";
+  doc["event"] = eventName;
+  sendWsJson(doc);
+}
+
+void sendHeartbeat() {
+  if (!wsConnected) return;
+  JsonDocument doc;
+  doc["type"] = "heartbeat";
+  doc["rssi"] = WiFi.RSSI();
+  doc["firmware_version"] = FIRMWARE_VERSION;
+  sendWsJson(doc);
+  lastHeartbeatMs = millis();
+}
+
+// ---------------------------------------------------------------------------
+// INMP441 Microphone Capture -> POST /api/audio/turn
+// ---------------------------------------------------------------------------
+void captureAndUploadVoiceTurn(bool buttonHeld) {
+  if (audioMode != AUDIO_IDLE) {
+    Serial.println("[AUDIO WARN] Audio peripheral busy; skipping mic capture.");
+    return;
+  }
   if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[AUDIO ERROR] Wi-Fi disconnected; cannot upload voice turn.");
+    setLocalMood(EXPR_ERROR, "NO WIFI");
+    return;
+  }
+  if (!psramFound()) {
+    Serial.println("[AUDIO ERROR] PSRAM required for bounded WAV buffering.");
+    setLocalMood(EXPR_ERROR, "NO PSRAM");
     return;
   }
 
+  audioMode = AUDIO_CAPTURING;
+  sendAudioEvent("listening_start");
+  setLocalMood(EXPR_LISTENING, "LISTENING");
+
+  // Explicitly ensure speaker port is inactive before initializing mic
+  i2sSpk.end();
+
+  i2sMic.setPins(MIC_I2S_SCK_PIN, MIC_I2S_WS_PIN, -1, MIC_I2S_SD_PIN);
+  if (!i2sMic.begin(I2S_MODE_STD, MIC_SAMPLE_RATE_HZ, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO, I2S_STD_SLOT_LEFT)) {
+    Serial.printf("[MIC ERROR] I2S mic begin failed (err=%d)\n", i2sMic.lastError());
+    audioMode = AUDIO_IDLE;
+    setLocalMood(EXPR_ERROR, "MIC ERR");
+    return;
+  }
+
+  const size_t maxSamples = (size_t)MIC_SAMPLE_RATE_HZ * MIC_MAX_SECONDS;
+  const size_t maxWavSize = PCM_WAV_HEADER_SIZE + (maxSamples * sizeof(int16_t));
+  uint8_t* wavBuf = (uint8_t*)ps_malloc(maxWavSize);
+  int32_t* chunkBuf = (int32_t*)ps_malloc(MIC_CHUNK_SAMPLES * sizeof(int32_t));
+
+  if (wavBuf == nullptr || chunkBuf == nullptr) {
+    Serial.println("[MIC ERROR] PSRAM allocation failed.");
+    if (wavBuf) free(wavBuf);
+    if (chunkBuf) free(chunkBuf);
+    i2sMic.end();
+    audioMode = AUDIO_IDLE;
+    setLocalMood(EXPR_ERROR, "MEM ERR");
+    return;
+  }
+
+  int16_t* pcmOut = (int16_t*)(wavBuf + PCM_WAV_HEADER_SIZE);
+  size_t samplesCaptured = 0;
+  unsigned long recStartMs = millis();
+
+  Serial.println("[MIC] Recording 16 kHz mono audio...");
+  while (samplesCaptured < maxSamples) {
+    size_t remaining = maxSamples - samplesCaptured;
+    size_t samplesThisChunk = (remaining < MIC_CHUNK_SAMPLES) ? remaining : MIC_CHUNK_SAMPLES;
+    size_t bytesRead = i2sMic.readBytes((char*)chunkBuf, samplesThisChunk * sizeof(int32_t));
+    if (bytesRead == 0 || (bytesRead % sizeof(int32_t)) != 0 || i2sMic.lastError() != 0) {
+      Serial.printf("[MIC ERROR] I2S read failed (err=%d)\n", i2sMic.lastError());
+      break;
+    }
+
+    size_t gotSamples = bytesRead / sizeof(int32_t);
+    for (size_t i = 0; i < gotSamples; i++) {
+      pcmOut[samplesCaptured + i] = (int16_t)(chunkBuf[i] >> 16);
+    }
+    samplesCaptured += gotSamples;
+
+    unsigned long nowMs = millis();
+    if (nowMs - lastOledDrawMs >= OLED_FRAME_INTERVAL_MS) {
+      lastOledDrawMs = nowMs;
+      refreshOledNow();
+    }
+    webSocket.loop();
+
+    if (buttonHeld && digitalRead(PTT_BUTTON_PIN) == HIGH && (nowMs - recStartMs) >= MIC_MIN_MS) {
+      break;
+    }
+  }
+
+  // Always stop mic I2S before network upload / potential speaker playback
+  i2sMic.end();
+  free(chunkBuf);
+  audioMode = AUDIO_IDLE;
+
+  if (samplesCaptured < (MIC_SAMPLE_RATE_HZ / 4)) {
+    Serial.println("[MIC WARN] Recording too short; discarding.");
+    free(wavBuf);
+    setLocalMood(EXPR_NEUTRAL, "IDLE");
+    return;
+  }
+
+  const size_t pcmBytes = samplesCaptured * sizeof(int16_t);
+  const size_t wavSize = PCM_WAV_HEADER_SIZE + pcmBytes;
+  const pcm_wav_header_t header = PCM_WAV_HEADER_DEFAULT(
+    (uint32_t)pcmBytes, MIC_BITS_PER_SAMPLE, MIC_SAMPLE_RATE_HZ, MIC_CHANNELS
+  );
+  memcpy(wavBuf, &header, PCM_WAV_HEADER_SIZE);
+
+  setLocalMood(EXPR_THINKING, "THINKING");
+
+  String head;
+  head.reserve(512);
+  head += "--" + String(MULTIPART_BOUNDARY) + "\r\n";
+  head += "Content-Disposition: form-data; name=\"source\"\r\n\r\nesp32\r\n";
+  head += "--" + String(MULTIPART_BOUNDARY) + "\r\n";
+  head += "Content-Disposition: form-data; name=\"session_id\"\r\n\r\n" + String(ARIS_DEVICE_ID) + ":default\r\n";
+  head += "--" + String(MULTIPART_BOUNDARY) + "\r\n";
+  head += "Content-Disposition: form-data; name=\"client_id\"\r\n\r\n" + String(ARIS_DEVICE_ID) + "\r\n";
+  head += "--" + String(MULTIPART_BOUNDARY) + "\r\n";
+  head += "Content-Disposition: form-data; name=\"speak\"\r\n\r\ntrue\r\n";
+  head += "--" + String(MULTIPART_BOUNDARY) + "\r\n";
+  head += "Content-Disposition: form-data; name=\"file\"; filename=\"esp32_mic.wav\"\r\n";
+  head += "Content-Type: audio/wav\r\n\r\n";
+
+  String tail = "\r\n--" + String(MULTIPART_BOUNDARY) + "--\r\n";
+  size_t totalLen = head.length() + wavSize + tail.length();
+  uint8_t* payload = (uint8_t*)ps_malloc(totalLen);
+  if (payload == nullptr) {
+    Serial.println("[AUDIO ERROR] PSRAM multipart allocation failed.");
+    free(wavBuf);
+    setLocalMood(EXPR_ERROR, "MEM ERR");
+    return;
+  }
+
+  memcpy(payload, head.c_str(), head.length());
+  memcpy(payload + head.length(), wavBuf, wavSize);
+  memcpy(payload + head.length() + wavSize, tail.c_str(), tail.length());
+  free(wavBuf);
+
+  String turnUrl = buildHttpUrl("/api/audio/turn");
+  WiFiClient client;
+  HTTPClient http;
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(AUDIO_TURN_TIMEOUT_MS);
+
+  Serial.printf("[AUDIO] POST %s (%u bytes)...\n", turnUrl.c_str(), (unsigned int)totalLen);
+  if (!http.begin(client, turnUrl)) {
+    free(payload);
+    setLocalMood(EXPR_ERROR, "HTTP ERR");
+    return;
+  }
+
+  if (strlen(ARIS_DEVICE_TOKEN) > 0) {
+    http.addHeader("X-ARIS-Device-Token", ARIS_DEVICE_TOKEN);
+  }
+  if (strlen(ARIS_API_KEY) > 0) {
+    http.addHeader("X-ARIS-API-Key", ARIS_API_KEY);
+  }
+  http.addHeader("Content-Type", String("multipart/form-data; boundary=") + MULTIPART_BOUNDARY);
+
+  int code = http.POST(payload, totalLen);
+  free(payload);
+
+  if (code == 200) {
+    String respBody = http.getString();
+    Serial.println("[AUDIO] Voice turn response: " + respBody);
+  } else {
+    Serial.printf("[AUDIO ERROR] /api/audio/turn HTTP %d\n", code);
+    setLocalMood(EXPR_ERROR, "API ERR");
+  }
+  http.end();
+}
+
+// ---------------------------------------------------------------------------
+// MAX98357A Speaker Streaming Playback <- GET /api/audio/{id}.wav
+// ---------------------------------------------------------------------------
+static uint16_t readLE16(const uint8_t* p) {
+  return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static uint32_t readLE32(const uint8_t* p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+void playAudioFromUrl(const String& audioPath) {
+  if (audioMode != AUDIO_IDLE) {
+    Serial.println("[SPK WARN] Audio peripheral busy; skipping playback.");
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED || audioPath.length() == 0) {
+    return;
+  }
+
+  audioMode = AUDIO_PLAYING;
+  // Ensure mic port is stopped so I2S peripherals never conflict
+  i2sMic.end();
+
+  String fullUrl = buildHttpUrl(audioPath);
   WiFiClient client;
   HTTPClient http;
   http.setConnectTimeout(HTTP_TIMEOUT_MS);
   http.setTimeout(HTTP_TIMEOUT_MS);
 
-  Serial.print("[HTTP] GET ");
-  Serial.println(ARIS_HEALTH_URL);
+  Serial.println("[SPK] Streaming WAV: " + fullUrl);
+  if (!http.begin(client, fullUrl)) {
+    audioMode = AUDIO_IDLE;
+    return;
+  }
+  if (strlen(ARIS_DEVICE_TOKEN) > 0) {
+    http.addHeader("X-ARIS-Device-Token", ARIS_DEVICE_TOKEN);
+  }
+  if (strlen(ARIS_API_KEY) > 0) {
+    http.addHeader("X-ARIS-API-Key", ARIS_API_KEY);
+  }
 
-  if (!http.begin(client, ARIS_HEALTH_URL)) {
-    Serial.println("[HTTP ERROR] Failed to initialize HTTP client for ARIS health URL.");
+  int code = http.GET();
+  if (code != 200) {
+    Serial.printf("[SPK ERROR] Audio GET failed with HTTP %d\n", code);
     http.end();
+    audioMode = AUDIO_IDLE;
     return;
   }
 
-  int httpCode = http.GET();
-  if (httpCode > 0) {
-    Serial.print("[HTTP] Status Code: ");
-    Serial.println(httpCode);
-    String payload = http.getString();
-    Serial.print("[HTTP] Response Body: ");
-    Serial.println(payload);
-  } else {
-    Serial.print("[HTTP ERROR] Request failed: ");
-    Serial.println(http.errorToString(httpCode));
+  WiFiClient* stream = http.getStreamPtr();
+  uint8_t riffHdr[12];
+  if (stream->readBytes(riffHdr, 12) != 12 ||
+      memcmp(riffHdr, "RIFF", 4) != 0 ||
+      memcmp(riffHdr + 8, "WAVE", 4) != 0) {
+    Serial.println("[SPK ERROR] Invalid WAV header.");
+    http.end();
+    audioMode = AUDIO_IDLE;
+    return;
   }
 
+  uint16_t numChannels = 1;
+  uint32_t sampleRate = 22050;
+  uint16_t bitsPerSample = 16;
+  uint32_t dataBytesRemaining = 0;
+  bool foundData = false;
+
+  while (http.connected() || stream->available() >= 8) {
+    uint8_t chunkHdr[8];
+    if (stream->readBytes(chunkHdr, 8) != 8) break;
+    uint32_t chunkSize = readLE32(chunkHdr + 4);
+    if (memcmp(chunkHdr, "fmt ", 4) == 0 && chunkSize >= 16) {
+      uint8_t fmtBuf[32];
+      size_t toRead = min((size_t)chunkSize, sizeof(fmtBuf));
+      if (stream->readBytes(fmtBuf, toRead) != toRead) break;
+      numChannels = readLE16(fmtBuf + 2);
+      sampleRate = readLE32(fmtBuf + 4);
+      bitsPerSample = readLE16(fmtBuf + 14);
+      if (chunkSize > toRead) {
+        for (size_t s = 0; s < chunkSize - toRead; s++) stream->read();
+      }
+    } else if (memcmp(chunkHdr, "data", 4) == 0) {
+      dataBytesRemaining = chunkSize;
+      foundData = true;
+      break;
+    } else {
+      for (uint32_t s = 0; s < chunkSize; s++) {
+        while (stream->available() == 0 && http.connected()) delay(1);
+        if (stream->available() > 0) stream->read();
+      }
+    }
+  }
+
+  if (!foundData || bitsPerSample != 16 || sampleRate == 0) {
+    Serial.println("[SPK ERROR] Unsupported WAV format.");
+    http.end();
+    audioMode = AUDIO_IDLE;
+    return;
+  }
+
+  i2sSpk.setPins(SPK_I2S_BCLK_PIN, SPK_I2S_LRC_PIN, SPK_I2S_DIN_PIN, -1);
+  if (!i2sSpk.begin(I2S_MODE_STD, sampleRate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)) {
+    Serial.printf("[SPK ERROR] I2S speaker begin failed (err=%d)\n", i2sSpk.lastError());
+    http.end();
+    audioMode = AUDIO_IDLE;
+    return;
+  }
+
+  sendAudioEvent("playback_start");
+  setLocalMood(EXPR_SPEAKING, "SPEAKING");
+
+  static uint8_t rxBuf[1024];
+  static int16_t stereoBuf[1024]; // 512 mono samples -> 1024 stereo int16 samples
+
+  while (dataBytesRemaining > 0 && (http.connected() || stream->available() > 0)) {
+    size_t want = min((size_t)dataBytesRemaining, sizeof(rxBuf));
+    int avail = stream->available();
+    if (avail <= 0) {
+      delay(2);
+      webSocket.loop();
+      continue;
+    }
+    size_t toRead = min(want, (size_t)avail);
+    // Keep sample-aligned reads
+    size_t align = (numChannels == 2) ? 4 : 2;
+    toRead = (toRead / align) * align;
+    if (toRead == 0) {
+      delay(1);
+      continue;
+    }
+
+    size_t got = stream->readBytes(rxBuf, toRead);
+    if (got == 0) break;
+    dataBytesRemaining -= got;
+
+    if (numChannels == 1) {
+      size_t monoCount = got / 2;
+      const int16_t* monoIn = (const int16_t*)rxBuf;
+      for (size_t i = 0; i < monoCount; i++) {
+        int16_t s = monoIn[i];
+        stereoBuf[i * 2] = s;
+        stereoBuf[i * 2 + 1] = s;
+      }
+      i2sSpk.write((const uint8_t*)stereoBuf, monoCount * 4);
+    } else {
+      i2sSpk.write(rxBuf, got);
+    }
+
+    unsigned long nowMs = millis();
+    if (nowMs - lastOledDrawMs >= OLED_FRAME_INTERVAL_MS) {
+      lastOledDrawMs = nowMs;
+      refreshOledNow();
+    }
+    webSocket.loop();
+  }
+
+  i2sSpk.end();
   http.end();
-  lastHealthCheckMs = millis();
+  audioMode = AUDIO_IDLE;
+  sendAudioEvent("playback_end");
+  setLocalMood(EXPR_NEUTRAL, "IDLE");
+  Serial.println("[SPK] Playback complete.");
 }
 
-bool connectToWifi() {
-  Serial.print("Connecting to 2.4 GHz Wi-Fi SSID: ");
-  Serial.println(WIFI_SSID);
+// ---------------------------------------------------------------------------
+// WebSocket Event Handler (/ws/device)
+// ---------------------------------------------------------------------------
+void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
+  switch (type) {
+    case WStype_DISCONNECTED:
+      wsConnected = false;
+      Serial.println("[WS] Disconnected from ARIS backend.");
+      refreshOledNow();
+      break;
 
+    case WStype_CONNECTED:
+      wsConnected = true;
+      Serial.println("[WS] Connected to ARIS backend /ws/device.");
+      sendHeartbeat();
+      refreshOledNow();
+      break;
+
+    case WStype_TEXT: {
+      JsonDocument doc;
+      DeserializationError err = deserializeJson(doc, payload, length);
+      if (err) {
+        Serial.printf("[WS ERROR] JSON parse failed: %s\n", err.c_str());
+        return;
+      }
+
+      const char* msgType = doc["type"] | "";
+      if (strcmp(msgType, "oled_expression") == 0 || strcmp(msgType, "state_update") == 0) {
+        String exprName = doc["expression"] | "neutral";
+        String stateName = doc["state"] | "IDLE";
+        setLocalMood(parseExpressionName(exprName), stateName.c_str());
+      } else if (strcmp(msgType, "audio_command") == 0) {
+        String action = doc["action"] | "";
+        String url = doc["audio_url"] | "";
+        if (action == "play_url" && url.length() > 0) {
+          pendingAudioUrl = url;
+        }
+      }
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+void connectWifi() {
+  Serial.printf("[WIFI] Connecting to %s...\n", WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   unsigned long startMs = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - startMs) < WIFI_CONNECT_TIMEOUT_MS) {
-    delay(WIFI_POLL_INTERVAL_MS);
-    Serial.print(".");
-  }
-  Serial.println();
-
-  wl_status_t status = WiFi.status();
-  if (status == WL_CONNECTED) {
-    wasConnected = true;
-    lastStatusLogMs = millis();
-    printWifiDetails();
-    checkArisHealth();
-    return true;
+    delay(300);
+    refreshOledNow();
   }
 
-  wasConnected = false;
-  Serial.print("[WIFI ERROR] Connection timed out or failed. Status: ");
-  Serial.println(wifiStatusToString(status));
-  WiFi.disconnect(false);
-  return false;
-}
-
-bool initCamera() {
-  Serial.println("[CAM] Checking PSRAM...");
-  if (!psramFound()) {
-    Serial.println("[CAM ERROR] PSRAM not detected! Enable Tools -> PSRAM -> OPI PSRAM.");
-    return false;
-  }
-  Serial.print("[CAM] PSRAM OK (free bytes: ");
-  Serial.print(ESP.getFreePsram());
-  Serial.println(")");
-
-  camera_config_t config = {};
-  config.ledc_channel = LEDC_CHANNEL_0;
-  config.ledc_timer = LEDC_TIMER_0;
-  config.pin_d0 = Y2_GPIO_NUM;
-  config.pin_d1 = Y3_GPIO_NUM;
-  config.pin_d2 = Y4_GPIO_NUM;
-  config.pin_d3 = Y5_GPIO_NUM;
-  config.pin_d4 = Y6_GPIO_NUM;
-  config.pin_d5 = Y7_GPIO_NUM;
-  config.pin_d6 = Y8_GPIO_NUM;
-  config.pin_d7 = Y9_GPIO_NUM;
-  config.pin_xclk = XCLK_GPIO_NUM;
-  config.pin_pclk = PCLK_GPIO_NUM;
-  config.pin_vsync = VSYNC_GPIO_NUM;
-  config.pin_href = HREF_GPIO_NUM;
-  config.pin_sccb_sda = SIOD_GPIO_NUM;
-  config.pin_sccb_scl = SIOC_GPIO_NUM;
-  config.pin_pwdn = PWDN_GPIO_NUM;
-  config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = CAMERA_XCLK_FREQ_HZ;
-  config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = FRAMESIZE_VGA;
-  config.jpeg_quality = CAMERA_JPEG_QUALITY;
-  config.fb_count = 1;
-  config.fb_location = CAMERA_FB_IN_PSRAM;
-  config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
-  config.jpeg_buffer_size = 0;
-
-  Serial.println("[CAM] Initializing OV3660 camera (JPEG, VGA, quality=12, 1 FB in PSRAM, 20 MHz XCLK)...");
-  esp_err_t err = esp_camera_init(&config);
-  if (err != ESP_OK) {
-    Serial.printf("[CAM ERROR] esp_camera_init failed with error 0x%x\n", err);
-    return false;
-  }
-  Serial.println("[CAM] esp_camera_init succeeded.");
-
-  sensor_t *s = esp_camera_sensor_get();
-  if (s == nullptr) {
-    Serial.println("[CAM ERROR] esp_camera_sensor_get() returned NULL.");
-    return false;
-  }
-
-  Serial.printf("[CAM] Detected sensor PID: 0x%04X\n", s->id.PID);
-  if (s->id.PID != OV3660_PID) {
-    Serial.printf("[CAM ERROR] Unexpected sensor PID 0x%04X (expected 0x%04X for OV3660).\n",
-                  s->id.PID, OV3660_PID);
-    return false;
-  }
-
-  Serial.println("[CAM] OV3660 confirmed (0x3660). Applying OV3660 tuning...");
-  s->set_vflip(s, 1);
-  s->set_brightness(s, 1);
-  s->set_saturation(s, -2);
-  Serial.println("[CAM] Camera ready.");
-  return true;
-}
-
-const char* pixelFormatToString(pixformat_t fmt) {
-  switch (fmt) {
-    case PIXFORMAT_JPEG:      return "PIXFORMAT_JPEG";
-    case PIXFORMAT_RGB565:    return "PIXFORMAT_RGB565";
-    case PIXFORMAT_YUV422:    return "PIXFORMAT_YUV422";
-    case PIXFORMAT_GRAYSCALE: return "PIXFORMAT_GRAYSCALE";
-    default:                  return "UNKNOWN_FORMAT";
-  }
-}
-
-const char* visionHttpErrorLabel(int httpCode) {
-  switch (httpCode) {
-    case 401: return "Unauthorized (check X-ARIS-API-Key)";
-    case 403: return "Forbidden (client lacks 'vision' scope)";
-    case 413: return "Payload Too Large (exceeds 5 MB limit)";
-    case 415: return "Unsupported Media Type (invalid image format)";
-    case 422: return "Unprocessable Entity (invalid multipart form fields)";
-    case 500: return "Internal Server Error";
-    case 503: return "Service Unavailable (server busy or vision model unavailable)";
-    case 504: return "Gateway Timeout (vision inference timed out)";
-    default:  return "Unexpected HTTP Error";
-  }
-}
-
-void uploadFrameToVision(const uint8_t *jpegBuf, size_t jpegLen) {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[VISION ERROR] Wi-Fi is not connected; cannot upload frame.");
-    return;
-  }
-
-  if (jpegBuf == nullptr || jpegLen == 0) {
-    Serial.println("[VISION ERROR] Empty JPEG buffer; skipping upload.");
-    return;
-  }
-
-  if (jpegLen > MAX_VISION_IMAGE_BYTES) {
-    Serial.printf("[VISION ERROR] Frame size (%u bytes) exceeds 5 MB limit (%u bytes).\n",
-                  (unsigned int)jpegLen, (unsigned int)MAX_VISION_IMAGE_BYTES);
-    return;
-  }
-
-  String head;
-  head.reserve(256);
-  head += "--";
-  head += MULTIPART_BOUNDARY;
-  head += "\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n";
-  head += ARIS_VISION_PROMPT;
-  head += "\r\n--";
-  head += MULTIPART_BOUNDARY;
-  head += "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"frame.jpg\"\r\n";
-  head += "Content-Type: image/jpeg\r\n\r\n";
-
-  String tail = "\r\n--";
-  tail += MULTIPART_BOUNDARY;
-  tail += "--\r\n";
-
-  size_t headLen = head.length();
-  size_t tailLen = tail.length();
-  size_t totalLen = headLen + jpegLen + tailLen;
-
-  uint8_t *payload = (uint8_t *)ps_malloc(totalLen);
-  if (payload == nullptr) {
-    Serial.printf("[VISION ERROR] Failed to allocate %u bytes in PSRAM for multipart upload.\n",
-                  (unsigned int)totalLen);
-    return;
-  }
-
-  memcpy(payload, head.c_str(), headLen);
-  memcpy(payload + headLen, jpegBuf, jpegLen);
-  memcpy(payload + headLen + jpegLen, tail.c_str(), tailLen);
-
-  WiFiClient client;
-  HTTPClient http;
-  http.setConnectTimeout(HTTP_TIMEOUT_MS);
-  http.setTimeout(VISION_HTTP_TIMEOUT_MS);
-
-  Serial.print("[VISION] POST ");
-  Serial.print(ARIS_VISION_URL);
-  Serial.printf(" (%u bytes multipart)...\n", (unsigned int)totalLen);
-
-  if (!http.begin(client, ARIS_VISION_URL)) {
-    Serial.println("[VISION ERROR] Failed to initialize HTTP client for ARIS Vision URL.");
-    free(payload);
-    http.end();
-    return;
-  }
-
-  http.addHeader("X-ARIS-API-Key", ARIS_API_KEY);
-  http.addHeader("Content-Type", String("multipart/form-data; boundary=") + MULTIPART_BOUNDARY);
-
-  int httpCode = http.POST(payload, totalLen);
-  free(payload);
-  payload = nullptr;
-
-  if (httpCode <= 0) {
-    Serial.print("[VISION ERROR] Request failed: ");
-    Serial.println(http.errorToString(httpCode));
+  if (WiFi.status() == WL_CONNECTED) {
+    wasWifiConnected = true;
+    Serial.print("[WIFI] Connected! IP: ");
+    Serial.println(WiFi.localIP());
   } else {
-    String responseBody = http.getString();
-    if (httpCode == 200) {
-      Serial.println("[VISION] Status Code: 200");
-      Serial.print("[VISION] Response Body: ");
-      Serial.println(responseBody);
-    } else {
-      Serial.printf("[VISION ERROR] HTTP %d - %s\n", httpCode, visionHttpErrorLabel(httpCode));
-      Serial.print("[VISION ERROR] Response Body: ");
-      Serial.println(responseBody);
-    }
+    wasWifiConnected = false;
+    Serial.println("[WIFI WARN] Connection failed; will retry.");
   }
-
-  http.end();
 }
 
-void captureSingleFrame() {
-  if (!cameraReady) {
-    Serial.println("[CAM ERROR] Camera is not initialized; cannot capture frame.");
-    return;
+void initWebSocket() {
+  String wsPath = "/ws/device?device_id=" + String(ARIS_DEVICE_ID);
+  String extraHeaders = "";
+  if (strlen(ARIS_DEVICE_TOKEN) > 0) {
+    extraHeaders += String("X-ARIS-Device-Token: ") + ARIS_DEVICE_TOKEN;
   }
-
-  Serial.println("[CAM] Capturing single JPEG frame...");
-  camera_fb_t *fb = esp_camera_fb_get();
-  if (fb == nullptr) {
-    Serial.println("[CAM ERROR] Frame capture failed (esp_camera_fb_get returned NULL).");
-    return;
+  if (strlen(ARIS_API_KEY) > 0) {
+    if (extraHeaders.length() > 0) extraHeaders += "\r\n";
+    extraHeaders += String("X-ARIS-API-Key: ") + ARIS_API_KEY;
   }
-
-  bool hasValidBuffer = (fb->buf != nullptr && fb->len >= 3);
-  bool isJpeg = hasValidBuffer &&
-                (fb->buf[0] == 0xFF && fb->buf[1] == 0xD8 && fb->buf[2] == 0xFF);
-
-  Serial.print("[CAM] Width: ");
-  Serial.print(fb->width);
-  Serial.print(" | Height: ");
-  Serial.print(fb->height);
-  Serial.print(" | Format: ");
-  Serial.print(pixelFormatToString(fb->format));
-  Serial.print(" (");
-  Serial.print((int)fb->format);
-  Serial.print(") | Size: ");
-  Serial.print(fb->len);
-  Serial.println(" bytes");
-
-  if (isJpeg) {
-    Serial.println("[CAM] JPEG magic bytes verified: FF D8 FF");
-    uploadFrameToVision(fb->buf, fb->len);
-  } else if (hasValidBuffer) {
-    Serial.printf("[CAM ERROR] Invalid JPEG header: %02X %02X %02X (expected FF D8 FF)\n",
-                  fb->buf[0], fb->buf[1], fb->buf[2]);
-  } else {
-    Serial.println("[CAM ERROR] Framebuffer is empty or NULL.");
+  if (extraHeaders.length() > 0) {
+    webSocket.setExtraHeaders(extraHeaders.c_str());
   }
-
-  esp_camera_fb_return(fb);
-  Serial.println("[CAM] Framebuffer released.");
+  webSocket.begin(ARIS_SERVER_HOST, ARIS_SERVER_PORT, wsPath.c_str());
+  webSocket.onEvent(onWebSocketEvent);
+  webSocket.setReconnectInterval(5000);
 }
 
-bool initMicrophone() {
-  Serial.println("[MIC] Checking PSRAM...");
-  if (!psramFound()) {
-    Serial.println("[MIC ERROR] PSRAM not detected! Enable Tools -> PSRAM -> OPI PSRAM.");
-    return false;
+void cycleAllExpressionsTest() {
+  const char* allExprs[] = {
+    "neutral", "listening", "thinking", "happy", "sad",
+    "confused", "surprised", "speaking", "error", "sleeping"
+  };
+  for (int i = 0; i < 10; i++) {
+    setLocalMood(parseExpressionName(allExprs[i]), expressionToLabel(parseExpressionName(allExprs[i])));
+    delay(650);
   }
-
-  i2sMic.setPins(MIC_I2S_SCK_PIN, MIC_I2S_WS_PIN, -1, MIC_I2S_SD_PIN);
-  if (!i2sMic.begin(I2S_MODE_STD, MIC_SAMPLE_RATE_HZ, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO, I2S_STD_SLOT_LEFT)) {
-    Serial.printf("[MIC ERROR] I2S begin failed (port=%d, err=%d).\n",
-                  (int)i2sMic.getPort(), i2sMic.lastError());
-    return false;
-  }
-
-  Serial.printf("[MIC] INMP441 I2S initialized on port %d (16000 Hz, 32-bit RX -> 16-bit mono PCM).\n",
-                (int)i2sMic.getPort());
-  return true;
-}
-
-void recordMicSample() {
-  if (!micReady) {
-    Serial.println("[MIC ERROR] Microphone is not initialized; cannot record.");
-    return;
-  }
-
-  const size_t totalSamples = (size_t)MIC_SAMPLE_RATE_HZ * MIC_RECORD_SECONDS;
-  const size_t pcmBytes = totalSamples * sizeof(int16_t);
-  const size_t wavSize = PCM_WAV_HEADER_SIZE + pcmBytes;
-
-  uint8_t *wavBuf = (uint8_t *)ps_malloc(wavSize);
-  if (wavBuf == nullptr) {
-    Serial.printf("[MIC ERROR] Failed to allocate %u bytes in PSRAM for WAV buffer.\n",
-                  (unsigned int)wavSize);
-    return;
-  }
-
-  int32_t *chunkBuf = (int32_t *)ps_malloc(MIC_CHUNK_SAMPLES * sizeof(int32_t));
-  if (chunkBuf == nullptr) {
-    Serial.println("[MIC ERROR] Failed to allocate PSRAM chunk buffer.");
-    free(wavBuf);
-    return;
-  }
-
-  const pcm_wav_header_t wavHeader = PCM_WAV_HEADER_DEFAULT(
-    (uint32_t)pcmBytes, MIC_BITS_PER_SAMPLE, MIC_SAMPLE_RATE_HZ, MIC_CHANNELS
-  );
-  memcpy(wavBuf, &wavHeader, PCM_WAV_HEADER_SIZE);
-
-  int16_t *pcmOut = (int16_t *)(wavBuf + PCM_WAV_HEADER_SIZE);
-  size_t samplesCaptured = 0;
-  double sumSquares = 0.0;
-  int32_t peakAbs = 0;
-  int32_t rawFirst8[8] = {0};
-  size_t rawFirstCount = 0;
-  int32_t rawMin = INT32_MAX;
-  int32_t rawMax = INT32_MIN;
-
-  Serial.printf("[MIC] Recording %u seconds (%u samples at %u Hz)...\n",
-                (unsigned int)MIC_RECORD_SECONDS,
-                (unsigned int)totalSamples,
-                (unsigned int)MIC_SAMPLE_RATE_HZ);
-
-  unsigned long startMs = millis();
-
-  while (samplesCaptured < totalSamples) {
-    size_t remaining = totalSamples - samplesCaptured;
-    size_t samplesThisChunk = (remaining < MIC_CHUNK_SAMPLES) ? remaining : MIC_CHUNK_SAMPLES;
-    size_t bytesToRead = samplesThisChunk * sizeof(int32_t);
-
-    size_t bytesRead = i2sMic.readBytes((char *)chunkBuf, bytesToRead);
-    if (bytesRead == 0 || (bytesRead % sizeof(int32_t)) != 0 || i2sMic.lastError() != 0) {
-      Serial.printf("[MIC ERROR] I2S read failed (bytesRead=%u, err=%d).\n",
-                    (unsigned int)bytesRead, i2sMic.lastError());
-      free(chunkBuf);
-      free(wavBuf);
-      return;
-    }
-
-    size_t samplesRead = bytesRead / sizeof(int32_t);
-    for (size_t i = 0; i < samplesRead; i++) {
-      int32_t rawSample = chunkBuf[i];
-      if (rawFirstCount < 8) {
-        rawFirst8[rawFirstCount++] = rawSample;
-      }
-      if (rawSample < rawMin) {
-        rawMin = rawSample;
-      }
-      if (rawSample > rawMax) {
-        rawMax = rawSample;
-      }
-
-      // INMP441 sends 24-bit signed MSB-aligned audio in a 32-bit I2S frame.
-      int16_t sample16 = (int16_t)(rawSample >> 16);
-      pcmOut[samplesCaptured + i] = sample16;
-
-      double s = (double)sample16;
-      sumSquares += s * s;
-      int32_t absSample = (sample16 < 0) ? -(int32_t)sample16 : (int32_t)sample16;
-      if (absSample > peakAbs) {
-        peakAbs = absSample;
-      }
-    }
-    samplesCaptured += samplesRead;
-  }
-
-  unsigned long elapsedMs = millis() - startMs;
-  double rmsLevel = (samplesCaptured > 0) ? sqrt(sumSquares / (double)samplesCaptured) : 0.0;
-  bool validWavHeader = (wavSize >= PCM_WAV_HEADER_SIZE &&
-                         memcmp(wavBuf, "RIFF", 4) == 0 &&
-                         memcmp(wavBuf + 8, "WAVE", 4) == 0);
-
-  Serial.printf("[MIC] Duration: %lu ms (%.2f s)\n", elapsedMs, elapsedMs / 1000.0);
-  Serial.printf("[MIC] Samples:  %u\n", (unsigned int)samplesCaptured);
-  Serial.printf("[MIC] WAV Size: %u bytes\n", (unsigned int)wavSize);
-  Serial.printf("[MIC] RMS Level:  %.2f / 32767\n", rmsLevel);
-  Serial.printf("[MIC] Peak Level: %ld / 32767\n", (long)peakAbs);
-  Serial.print("[MIC] First 8 raw 32-bit samples:");
-  for (size_t i = 0; i < rawFirstCount; i++) {
-    Serial.printf(" 0x%08lX", (unsigned long)(uint32_t)rawFirst8[i]);
-  }
-  Serial.println();
-  Serial.printf("[MIC] Raw 32-bit Min: %ld (0x%08lX) | Max: %ld (0x%08lX)\n",
-                (long)rawMin, (unsigned long)(uint32_t)rawMin,
-                (long)rawMax, (unsigned long)(uint32_t)rawMax);
-  Serial.printf("[MIC] RIFF/WAVE Header: %s\n", validWavHeader ? "VALID" : "INVALID");
-
-  free(chunkBuf);
-  free(wavBuf);
-  Serial.println("[MIC] PSRAM audio buffers released.");
+  setLocalMood(EXPR_NEUTRAL, "IDLE");
 }
 
 void handleSerialCommands() {
   while (Serial.available() > 0) {
     char cmd = (char)Serial.read();
-    if (cmd == '\r' || cmd == '\n' || cmd == ' ' || cmd == '\t') {
-      continue;
-    }
-    if (cmd == 'c') {
-      captureSingleFrame();
-    } else if (cmd == 'm') {
-      recordMicSample();
-    } else {
-      Serial.print("[SERIAL] Unknown command '");
-      Serial.print(cmd);
-      Serial.println("'. Send 'c' for camera capture/upload or 'm' for 5s mic capture.");
+    if (cmd == '\r' || cmd == '\n' || cmd == ' ') continue;
+    if (cmd == 'r') {
+      captureAndUploadVoiceTurn(false);
+    } else if (cmd == 't') {
+      JsonDocument doc;
+      doc["type"] = "chat";
+      doc["message"] = "Hello ARIS from ESP32-S3!";
+      doc["session_id"] = String(ARIS_DEVICE_ID) + ":default";
+      doc["speak"] = true;
+      sendWsJson(doc);
+    } else if (cmd == 'h') {
+      sendHeartbeat();
+    } else if (cmd == 'e') {
+      cycleAllExpressionsTest();
     }
   }
 }
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
-  delay(1000);  // Allow native USB CDC serial monitor time to attach
+  delay(800);
+  Serial.println("\nARIS ESP32-S3 Firmware Starting (SH1106 + INMP441 + MAX98357A)...");
 
-  Serial.println();
-  Serial.println("ARIS Stage D3.2 — ESP32-S3 Wi-Fi, Vision & INMP441 Mic Capture");
-  cameraReady = initCamera();
-  if (!cameraReady) {
-    Serial.println("[CAM WARN] Continuing without camera; Wi-Fi and HTTP health check remain active.");
+  pinMode(PTT_BUTTON_PIN, INPUT_PULLUP);
+
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+  oledReady = u8g2.begin();
+  if (oledReady) {
+    setLocalMood(EXPR_NEUTRAL, "BOOTING");
   } else {
-    Serial.println("[CAM] Send 'c' in Serial Monitor to capture and upload one JPEG frame.");
+    Serial.println("[OLED WARN] SH1106 initialization failed.");
   }
-  micReady = initMicrophone();
-  if (!micReady) {
-    Serial.println("[MIC WARN] Continuing without microphone; Wi-Fi, HTTP, and camera remain active.");
-  } else {
-    Serial.println("[MIC] Send 'm' in Serial Monitor to record a 5-second WAV sample.");
-  }
-  connectToWifi();
+
+  connectWifi();
+  initWebSocket();
+  setLocalMood(EXPR_NEUTRAL, "IDLE");
+
+  Serial.println("Ready: hold BOOT (GPIO 0) or send 'r' in Serial Monitor to talk, 'e' to test OLED moods.");
 }
 
 void loop() {
   handleSerialCommands();
 
-  wl_status_t status = WiFi.status();
+  wl_status_t wifiStatus = WiFi.status();
   unsigned long nowMs = millis();
 
-  if (status != WL_CONNECTED) {
-    if (wasConnected) {
-      Serial.print("[WIFI WARN] Disconnected. Status: ");
-      Serial.println(wifiStatusToString(status));
-      wasConnected = false;
+  if (wifiStatus != WL_CONNECTED) {
+    if (wasWifiConnected) {
+      wasWifiConnected = false;
+      wsConnected = false;
+      setLocalMood(EXPR_ERROR, "NO WIFI");
     }
-
-    if (nowMs - lastReconnectAttemptMs >= WIFI_RECONNECT_INTERVAL_MS) {
-      lastReconnectAttemptMs = nowMs;
-      Serial.println("[WIFI] Attempting reconnect...");
-      connectToWifi();
+    if (nowMs - lastWifiAttemptMs >= WIFI_RECONNECT_INTERVAL_MS) {
+      lastWifiAttemptMs = nowMs;
+      connectWifi();
     }
     return;
   }
 
-  if (nowMs - lastStatusLogMs >= STATUS_LOG_INTERVAL_MS) {
-    lastStatusLogMs = nowMs;
-    Serial.print("[WIFI OK] IP: ");
-    Serial.print(WiFi.localIP());
-    Serial.print(" | RSSI: ");
-    Serial.print(WiFi.RSSI());
-    Serial.println(" dBm");
+  if (!wasWifiConnected) {
+    wasWifiConnected = true;
+    initWebSocket();
   }
 
-  if (nowMs - lastHealthCheckMs >= HEALTH_CHECK_INTERVAL_MS) {
-    checkArisHealth();
+  webSocket.loop();
+
+  if (pendingAudioUrl.length() > 0 && audioMode == AUDIO_IDLE) {
+    String toPlay = pendingAudioUrl;
+    pendingAudioUrl = "";
+    playAudioFromUrl(toPlay);
+  }
+
+  if (digitalRead(PTT_BUTTON_PIN) == LOW && audioMode == AUDIO_IDLE) {
+    delay(35);
+    if (digitalRead(PTT_BUTTON_PIN) == LOW) {
+      captureAndUploadVoiceTurn(true);
+    }
+  }
+
+  if (wsConnected && (nowMs - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)) {
+    sendHeartbeat();
+  }
+
+  if (nowMs - lastOledDrawMs >= OLED_FRAME_INTERVAL_MS) {
+    lastOledDrawMs = nowMs;
+    refreshOledNow();
   }
 }
-
-
-

@@ -13,11 +13,11 @@
 
 | Attribute | Status / Value |
 | :--- | :--- |
-| **Current Phase** | **ARIS 2.0 Architecture — Laptop Software Complete; Physical ESP32 Integration In Progress** |
-| **Overall Progress** | `[x] Laptop Software Complete (Phases 1–9 Complete & Frozen; Phase 10.7 Complete; Stages 1.5–1.6 & A–C3 Complete; REST API + Sensor Ingestion Complete) | [~] ESP32 Firmware In Progress` |
-| **Current Step** | Laptop Host Software Complete (`e7d4b40`, `3cc930a`, `b14904a`, MIT `LICENSE` `6907d0d`) |
-| **Next Action** | Wire ESP32-S3 audio uplink/playback (`/v1/transcribe`, `/v1/chat`, `/v1/synthesize`) & implement ESP32-WROOM sensor firmware |
-| **Active Blockers** | None (Known software caveats: offline `WhisperModel("tiny.en")` needs `local_files_only=True` fallback; `test_llm_manager_options.py` expects `'-1'` vs `-1`) |
+| **Current Phase** | **Phases 1–7 Software Complete (FastAPI/WS Backend, Web UI, Audio Sync, ESP32-S3 Firmware Ready)** |
+| **Overall Progress** | `[x] Host Software, Web UI & Backend Complete (Phases 1–7; 92/92 Tests PASS) | [~] Physical ESP32-S3 Hardware Flash Pending` |
+| **Current Step** | End-to-End Integration Complete (`backend/`, `backend/static/`, `firmware/esp32_s3_aris/`, `run_aris_web.bat`) |
+| **Next Action** | Flash `firmware/esp32_s3_aris/esp32_s3_aris.ino` onto physical ESP32-S3 hardware and run physical OLED/Mic/Speaker verification |
+| **Active Blockers** | None on software host (Physical ESP32-S3 board + `arduino-cli` unavailable in dev environment; `test_llm_manager_options.py` still expects `'-1'` vs `-1`) |
 
 ### Status Key
 * `[ ]` Not started
@@ -143,10 +143,11 @@
     - [x] Vision Memory Safety Guard (`DEFAULT_VISION_MIN_RAM_MB = 1500.0`, `core/vision_models.py`) and Ollama `num_ctx: 2048` / `keep_alive: -1` (`core/llm_manager.py`)
     - [x] Evidence relevance gate (`check_search_relevance`, `core/orchestrator.py`) and STT repetition resilience (`core/intent_router.py`)
     - [x] Desktop/API session & client isolation (`sessions` table, `session_id`/`client_id` scoping in SQLite `conversations`, `DESKTOP_SESSION_ID`, scoped `ARIS_CLIENT_KEYS` auth)
-  - [~] **Milestone 2: ESP32-S3 Wi-Fi Audio & Camera Client Integration (IN PROGRESS)**
-    - [x] Connect ESP32-S3 Wi-Fi client to `GET /health` and implement OV3660 JPEG capture + `POST /v1/vision` multipart upload (`D1.1–D2.3`, commits `2f25b9e`, `63afc33`)
-    - [x] Implement INMP441 I2S microphone 16kHz 16-bit mono WAV capture into PSRAM (`D3.2`, commit `1546e4a`)
-    - [ ] Wire ESP32-S3 PSRAM WAV upload to `/v1/transcribe` -> `/v1/chat` -> `/v1/synthesize` + I2S speaker playback
+  - [~] **Milestone 2: ESP32-S3 Wi-Fi Audio, OLED & Synchronized Web/Device Integration (FIRMWARE READY — HARDWARE FLASH PENDING)**
+    - [x] Implement unified FastAPI + WebSocket backend (`backend/`), responsive Web UI (`backend/static/`), and Faster-Whisper/Piper streaming audio service (`backend/audio_service.py`)
+    - [x] Upgrade ESP32-S3 firmware (`firmware/esp32_s3_aris/esp32_s3_aris.ino` + `oled_faces.h`) for SH1106 128x64 OLED (`SDA=8, SCL=9`), INMP441 (`WS=4, SCK=5, SD=6`), MAX98357A (`DIN=7, BCLK=15, LRC=16`), `/ws/device`, `/api/audio/turn`, and `/api/audio/{id}.wav`
+    - [x] Verify end-to-end audio/WebSocket/device lifecycle via `backend.tests.test_phase2_to_6_e2e` and `ESP32S3Simulator` (`92/92` tests passing)
+    - [ ] Compile, flash, and physically verify OLED rendering, INMP441 capture, and MAX98357A speaker playback on physical ESP32-S3 hardware
   - [~] **Milestone 3: ESP32-WROOM Sensor Event Integration (SERVER COMPLETE; FIRMWARE PENDING)**
     - [x] Implement `POST /v1/sensors/events` endpoint (`api/routes.py`, `api/schemas.py`), `esp32_wroom` (`sensors:write`) scope (`api/adapters.py`), and isolated SQLite `sensor_events` persistence (`memory/sqlite_memory.py`, `memory/memory_manager.py`)
     - [ ] Implement ESP32-WROOM sensor firmware and route hardware sensor triggers into ARIS state/notification loop
@@ -164,7 +165,8 @@
 | **Vision Model** | `moondream` (Ollama) | `core/llm_manager.py` | `[x]` | Pulled & verified with live webcam image analysis |
 | **Text-to-Speech** | `piper` (`en_GB-semaine-medium`) | `agents/audio_agent.py` | `[x]` | Synthesizes speech & streams via sounddevice RawOutputStream; stale progress timestamp lifecycle fixed |
 | **Headless REST API** | FastAPI, Uvicorn, Pydantic | `server.py`, `api/` | `[x]` | `/health`, `/v1/chat`, `/v1/transcribe`, `/v1/synthesize`, `/v1/vision`, and `/v1/sensors/events` implemented with scoped `ARIS_CLIENT_KEYS` auth |
-| **ESP32-S3 Client Firmware** | Arduino ESP32-S3 (`esp_camera`, `ESP_I2S`) | `firmware/esp32_s3_aris/esp32_s3_aris.ino` | `[~]` | Wi-Fi + `/health` + OV3660 `/v1/vision` upload (`c`) + INMP441 WAV capture (`m`) complete; audio round-trip & speaker playback pending |
+| **Web UI & WS Backend** | FastAPI, Uvicorn, WebSockets, SVG Face | `backend/`, `backend/static/` | `[x]` | Real-time chat, browser 16 kHz WAV mic capture, Piper audio playback, animated mood face, `/ws/web`, `/ws/device`, and HTTP `Range` audio streaming |
+| **ESP32-S3 Client Firmware** | Arduino ESP32-S3 (`U8g2`, `WebSockets`, `ArduinoJson`, `ESP_I2S`) | `firmware/esp32_s3_aris/esp32_s3_aris.ino`, `oled_faces.h` | `[~]` | SH1106 (`SDA=8, SCL=9`), MAX98357A (`DIN=7, BCLK=15, LRC=16`), INMP441 (`WS=4, SCK=5, SD=6`), 10 animated expressions, `/ws/device`, `/api/audio/turn`; physical flash pending |
 | **Licensing** | MIT License | `LICENSE` | `[x]` | Restored MIT `LICENSE` (`Copyright (c) 2026 Aditya (Project ARIS)` + `Original work Copyright (c) 2026 brenpoly`) |
 | **Face Animation** | Tkinter + PIL (`faces/`) | `faces/`, `agent.py` | `[x]` | All 7 face states verified and animated |
 | **Sound Effects** | WAV playback | `sounds/`, `agent.py` | `[x]` | Greeting, thinking, ack sound files verified |
@@ -189,7 +191,7 @@
 | 2026-10-14 | Indeterminate final step ordering | Risk of formatting final response with incorrect step type | Resolved | Removed arbitrary plan.steps[-1] guessing fallback; orchestrator authoritatively uses topological execution order from PlanExecutor and falls back safely to generic success response ("Task completed successfully.") |
 | 2026-11-05 | Intermittent TTS 10.0s stall warnings | False stall recovery across multi-turn idle gaps | Resolved | Fixed stale `_last_tts_progress_time` lifecycle in `agents/audio_agent.py` under `tts_queue_lock` (idle clear + enqueue seed + wait lazy guard); 24/24 regression tests passing |
 | 2026-11-25 | Missing root `server.py` entry point | Headless REST API un-launchable | Resolved | Restored `server.py` aligned with `api/` contracts (`create_app`, `validate_network_binding`, `--port`, `--lan`, `--api-key`); 19/19 API tests & live `/health` smoke passing |
-| 2026-12-12 | Offline Faster-Whisper Hub lookup | `WhisperModel("tiny.en")` raises `ConnectError` offline | Open | `agents/audio_agent.py` needs `local_files_only=True` fallback when offline |
+| 2026-12-12 | Offline Faster-Whisper Hub lookup | `WhisperModel("tiny.en")` raises `ConnectError` offline | Resolved | Updated `agents/audio_agent.py` to try cached `local_files_only=True` (`cpu_threads=(2, 1)`) before network Hub download, plus single-thread OpenBLAS/OMP env guards |
 | 2026-12-12 | `keep_alive` type mismatch in test | `test_llm_manager_options.py` fails (`-1 != '-1'`) | Open | `DEFAULT_OLLAMA_OPTIONS["keep_alive"]` set to `-1` in `core/llm_manager.py`; test still asserts `'-1'` |
 
 ---
@@ -741,3 +743,12 @@
   - Headless TTS (`scratch/test_headless_tts.py`): **13 / 13 PASS** (18.951s).
   - Voice Lifecycle, Vision Guard, Relevance Gate, LLM Options, Whisper Hint (5 suites): **85 / 86 PASS** (known `keep_alive` `-1 != '-1'` failure in `test_llm_manager_options.py`).
   - Remaining Hardware / Deferred Work: ESP32-S3 audio uplink/playback (`/v1/transcribe`, `/v1/chat`, `/v1/synthesize`), ESP32-WROOM sensor firmware, offline `WhisperModel` `local_files_only=True` fallback, and Phase 10.8 Stage 3 timeout/mutex wiring.
+- **2026-12-14 (Phases 1–7 End-to-End Integration Complete — Web UI, FastAPI/WS Backend, Audio Sync & ESP32-S3 Firmware Ready)**:
+  - **Phase 1 & 1.5**: Built `backend/` (`server.py`, `aris_bridge.py`, `connection_manager.py`, `device_manager.py`, `expression_manager.py`, `config.py`, `audio_service.py`, `README.md`) and `.env.example`, plus `backend/tests/esp32_s3_simulator.py` and `reports/phase_1_5_backend_simulator_report.md`. Isolated `ARIS_CLIENT_KEYS` / `ARIS_API_KEY` env leakage in `scratch/test_api_endpoints.py` and `scratch/test_stage_c3_api_isolation.py`.
+  - **Phase 2 & 4–5**: Implemented responsive Web UI (`backend/static/index.html`, `styles.css`, `app.js`) served at `GET /` with real-time `/ws/web` + `/api/chat`, browser 16 kHz WAV mic capture, Faster-Whisper STT (`/api/audio/turn`, `/api/audio/transcribe`), Piper TTS WAV streaming with HTTP 206 `Range` (`/api/audio/{id}.wav`), and synchronized `state_update` / `oled_expression` / `audio_command` broadcasting across browser and ESP32-S3 (`/ws/device`). Fixed offline `WhisperModel` cache loading and OpenBLAS/MKL thread exhaustion in `agents/audio_agent.py` and `backend/server.py`.
+  - **Phase 3 & 7**: Upgraded `firmware/esp32_s3_aris/` (`esp32_s3_aris.ino`, `oled_faces.h`, `secrets.example.h`, `README.md`) for SH1106 (`SDA=8, SCL=9`), MAX98357A (`DIN=7, BCLK=15, LRC=16`), INMP441 (`WS=4, SCK=5, SD=6`), half-duplex `I2S_NUM_0`/`I2S_NUM_1`, and WebSocket/HTTP audio loop. Added `run_aris_web.bat` and `reports/phase_2_to_7_completion_report.md`.
+  - **Phase 6 Verification (after final code edits)**:
+    - Backend + Live Simulator + Real Whisper/Orchestrator/Piper E2E (`backend.tests.test_phase1_backend`, `test_phase1_5_live`, `test_phase2_to_6_e2e`): **10 / 10 PASS** (28.585s).
+    - REST API & Multi-Client Isolation (`scratch.test_api_endpoints`, `test_stage_a_isolation`, `test_stage_b_desktop_memory`, `test_stage_c1_storage`, `test_stage_c2_session_isolation`, `test_stage_c3_api_isolation`): **45 / 45 PASS** (1.995s).
+    - Headless TTS & Voice Lifecycle (`scratch.test_headless_tts`, `test_voice_lifecycle_fixes`): **37 / 37 PASS** (12.979s).
+    - **Remaining Hardware Checks (`NOT TESTED`)**: Arduino IDE compile/flash to ESP32-S3 N16R8 and physical verification of SH1106 OLED, INMP441 mic, and MAX98357A speaker (`arduino-cli` and physical hardware not attached).

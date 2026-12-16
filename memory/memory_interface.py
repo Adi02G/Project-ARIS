@@ -16,6 +16,14 @@ DEFAULT_SESSION_ID = "legacy_default"
 DEFAULT_CLIENT_ID = "legacy"
 
 
+class SessionOwnershipError(PermissionError):
+    """Raised when a client attempts to read, write, or delete another owner's session."""
+
+
+class SessionNotFoundError(LookupError):
+    """Raised when attempting to access or clear an unregistered session."""
+
+
 @dataclass
 class ConversationTurn:
     """Represents a complete paired user <-> assistant conversation turn.
@@ -156,6 +164,7 @@ class MemoryEntry:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    client_id: str = DEFAULT_CLIENT_ID
 
     def __post_init__(self):
         """Validate memory entry fields upon creation."""
@@ -181,6 +190,11 @@ class MemoryEntry:
         self.confidence = float(self.confidence)
         self.created_at = float(self.created_at)
         self.updated_at = float(self.updated_at)
+        self.client_id = (
+            self.client_id.strip()
+            if isinstance(self.client_id, str) and self.client_id.strip()
+            else DEFAULT_CLIENT_ID
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert memory entry to serializable dictionary."""
@@ -193,6 +207,7 @@ class MemoryEntry:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "metadata": deepcopy(self.metadata),
+            "client_id": self.client_id,
         }
 
     @classmethod
@@ -208,6 +223,7 @@ class MemoryEntry:
             created_at=data.get("created_at", now),
             updated_at=data.get("updated_at", now),
             metadata=data.get("metadata", {}),
+            client_id=data.get("client_id", DEFAULT_CLIENT_ID),
         )
 
 

@@ -37,6 +37,8 @@ from api.adapters import (
     APIError,
     MalformedInputError,
 )
+from memory.memory_interface import SessionOwnershipError
+from memory.memory_manager import authorize_session
 
 logger = logging.getLogger("aris_api")
 router = APIRouter()
@@ -118,9 +120,16 @@ async def chat(
     async with lock_mgr.acquire_timeout(timeout=10.0):
         mem_mgr = getattr(orchestrator, "memory_manager", None)
         if mem_mgr is not None and hasattr(mem_mgr, "get_session"):
-            existing_session = mem_mgr.get_session(resolved_session_id)
-            if existing_session is not None and existing_session.client_id != client.client_id:
-                raise ForbiddenError("Access denied: session belongs to another client.")
+            try:
+                authorize_session(
+                    mem_mgr,
+                    session_id=resolved_session_id,
+                    client_id=client.client_id,
+                    client_type=client.client_type,
+                    allow_create=True,
+                )
+            except SessionOwnershipError as exc:
+                raise ForbiddenError(str(exc)) from exc
 
         def _run_orchestrator() -> str:
             accumulator = ReplyAccumulator()
