@@ -62,6 +62,7 @@ def extract_origin_from_referer(referer: Optional[str]) -> Optional[str]:
 def build_allowed_origin_set(
     allowed_origins: Sequence[str],
     port: Optional[int] = None,
+    tls_enabled: bool = False,
 ) -> FrozenSet[str]:
     """Build normalized allowed origin set, never enabling wildcard '*'."""
     normalized = []
@@ -81,6 +82,11 @@ def build_allowed_origin_set(
         if port and port not in (3000, 5173, 8000):
             defaults.extend([f"http://127.0.0.1:{port}", f"http://localhost:{port}"])
         normalized.extend(defaults)
+    if tls_enabled:
+        effective_port = port or 8000
+        for scheme_host in (f"https://127.0.0.1:{effective_port}", f"https://localhost:{effective_port}"):
+            if scheme_host not in normalized:
+                normalized.append(scheme_host)
     return frozenset(normalized)
 
 

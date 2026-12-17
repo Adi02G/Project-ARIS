@@ -1,7 +1,7 @@
 """Bridge adapter connecting the ARIS Phase 1 backend to the existing ARIS agent."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import inspect
 import json
 import logging
@@ -208,6 +208,18 @@ def _build_vision_agent(
         return None, None
 
 
+@dataclass
+class _TurnContext:
+    """Tracks lifecycle, cooperative cancellation, and worker ownership for one turn."""
+
+    turn_id: int
+    client_id: str
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    done_event: threading.Event = field(default_factory=threading.Event)
+    thread: Optional[threading.Thread] = None
+    abandoned: bool = False
+
+
 class ARISBridge:
     """Adapter connecting FastAPI REST/WebSocket handlers to existing ARIS Orchestrator."""
 
@@ -219,6 +231,7 @@ class ARISBridge:
         orchestrator: Optional[Orchestrator] = None,
         state_manager: Optional[StateManager] = None,
         on_state_change: Optional[Callable[[str, str, Optional[str]], Awaitable[None]]] = None,
+        max_abandoned_workers: int = 4,
     ) -> None:
         self._config_path = config_path or (Path(__file__).resolve().parent.parent / "config.json")
         self._expression_manager = expression_manager or ExpressionManager()
@@ -234,6 +247,12 @@ class ARISBridge:
         self._runtime_cfg: Dict[str, Any] = {}
         self._initialized = orchestrator is not None
         self._lock = asyncio.Lock()
+        self._worker_state_lock = threading.Lock()
+        self._active_turn: Optional[_TurnContext] = None
+        self._abandoned_workers: list[threading.Thread] = []
+        self._cancelled_worker_idents: set[int] = set()
+        self._max_abandoned_workers = max(1, int(max_abandoned_workers))
+        self._turn_seq = 0
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._listener_registered = False
         self._suppress_state_listener = False
@@ -243,6 +262,29 @@ class ARISBridge:
 
         if self._state_manager is not None:
             self._register_state_listener()
+
+    def _prune_abandoned_workers_locked(self) -> list[threading.Thread]:
+        """Prune exited abandoned threads; caller must hold _worker_state_lock."""
+        self._abandoned_workers = [t for t in self._abandoned_workers if t.is_alive()]
+        return self._abandoned_workers
+
+    @property
+    def active_worker_alive(self) -> bool:
+        """Return True while an active or recently timed-out worker thread is still executing."""
+        with self._worker_state_lock:
+            turn = self._active_turn
+            return turn is not None and not turn.done_event.is_set()
+
+    @property
+    def abandoned_worker_count(self) -> int:
+        """Return current number of live abandoned worker threads."""
+        with self._worker_state_lock:
+            return len(self._prune_abandoned_workers_locked())
+
+    @property
+    def is_busy(self) -> bool:
+        """Return True when the bridge lock is held or a worker thread is still running."""
+        return self._lock.locked() or self.active_worker_alive
 
     def set_state_change_callback(
         self,
@@ -265,6 +307,18 @@ class ARISBridge:
         """Bridge synchronous StateManager listener callbacks onto the async event loop."""
         if self._suppress_state_listener:
             return
+        with self._worker_state_lock:
+            current_ident = threading.get_ident()
+            if current_ident in self._cancelled_worker_idents:
+                return
+            active = self._active_turn
+            if (
+                active is not None
+                and active.cancel_event.is_set()
+                and active.thread is not None
+                and threading.current_thread() is active.thread
+            ):
+                return
         snapshot = self._expression_manager.update(raw_state)
         cb = self._on_state_change
         loop = self._loop
@@ -355,7 +409,16 @@ class ARISBridge:
         )
 
     def shutdown(self) -> None:
-        """Cleanly close Orchestrator, FactExtractor workers, and SQLite memory."""
+        """Signal any active worker to cancel, wait briefly, then close ARIS components."""
+        with self._worker_state_lock:
+            active = self._active_turn
+            if active is not None:
+                active.cancel_event.set()
+                if active.thread is not None and active.thread.ident is not None:
+                    self._cancelled_worker_idents.add(active.thread.ident)
+        if active is not None and not active.done_event.is_set():
+            active.done_event.wait(timeout=2.0)
+
         if self._state_manager is not None and self._listener_registered:
             try:
                 self._state_manager.unregister_listener(self._handle_state_transition)
@@ -418,7 +481,8 @@ class ARISBridge:
         resolved_session_id = (session_id or "").strip() or f"{resolved_client_id}:default"
         resolved_client_type = "esp32_s3" if "esp32" in clean_source or "device" in clean_source else clean_source
 
-        self._loop = asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
+        self._loop = loop
         start = time.perf_counter()
 
         try:
@@ -476,12 +540,69 @@ class ARISBridge:
                 self._state_manager = state_mgr
                 self._register_state_listener()
 
-            def _run_turn() -> str:
+            with self._worker_state_lock:
+                alive_abandoned = self._prune_abandoned_workers_locked()
+                if self._active_turn is not None:
+                    if self._active_turn.done_event.is_set():
+                        self._active_turn = None
+                    else:
+                        raise BridgeUnavailableError(
+                            "ARIS agent is still finishing a previous timed-out turn. Please retry shortly."
+                        )
+                if len(alive_abandoned) >= self._max_abandoned_workers:
+                    raise BridgeUnavailableError(
+                        "ARIS agent worker limit reached while waiting for timed-out background turns."
+                    )
+
+                self._turn_seq += 1
+                turn = _TurnContext(
+                    turn_id=self._turn_seq,
+                    client_id=resolved_client_id,
+                )
+                self._active_turn = turn
+
+            done_future: asyncio.Future[Tuple[Optional[str], Optional[BaseException]]] = loop.create_future()
+
+            def _resolve_future(result_reply: Optional[str], result_err: Optional[BaseException]) -> None:
+                if not done_future.done():
+                    done_future.set_result((result_reply, result_err))
+
+            def _mark_turn_abandoned() -> None:
+                turn.cancel_event.set()
+                turn.abandoned = True
+                with self._worker_state_lock:
+                    if turn.thread is not None:
+                        if turn.thread.ident is not None:
+                            self._cancelled_worker_idents.add(turn.thread.ident)
+                        if turn.thread.is_alive() and turn.thread not in self._abandoned_workers:
+                            self._abandoned_workers.append(turn.thread)
+                    self._prune_abandoned_workers_locked()
+
+            def _run_turn() -> None:
                 accumulator = ReplyAccumulator()
                 old_stream = orch.stream_text_callback
                 old_tts = orch.tts_enqueue_callback
-                orch.stream_text_callback = accumulator.on_text_chunk
-                orch.tts_enqueue_callback = accumulator.on_tts_enqueue
+                thread_ident = threading.get_ident()
+
+                if turn.cancel_event.is_set():
+                    with self._worker_state_lock:
+                        self._cancelled_worker_idents.add(thread_ident)
+
+                def _scoped_stream_cb(chunk: str, newline: bool = False, *args: Any, **kwargs: Any) -> None:
+                    if turn.cancel_event.is_set():
+                        return
+                    accumulator.on_text_chunk(chunk, newline=newline, *args, **kwargs)
+
+                def _scoped_tts_cb(sentence: str) -> None:
+                    if turn.cancel_event.is_set():
+                        return
+                    accumulator.on_tts_enqueue(sentence)
+
+                orch.stream_text_callback = _scoped_stream_cb
+                orch.tts_enqueue_callback = _scoped_tts_cb
+
+                result_reply: Optional[str] = None
+                result_err: Optional[BaseException] = None
                 try:
                     req_kwargs: Dict[str, Any] = {
                         "img_path": img_path,
@@ -490,42 +611,86 @@ class ARISBridge:
                         "client_type": resolved_client_type,
                     }
                     try:
-                        if "client_scopes" in inspect.signature(orch.handle_request).parameters:
+                        params = inspect.signature(orch.handle_request).parameters
+                        accepts_kwargs = any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                        )
+                        if "client_scopes" in params or accepts_kwargs:
                             req_kwargs["client_scopes"] = (
                                 frozenset(client_scopes) if client_scopes is not None else None
                             )
+                        if "is_interrupted_func" in params or accepts_kwargs:
+                            req_kwargs["is_interrupted_func"] = turn.cancel_event.is_set
                     except (TypeError, ValueError):
                         pass
+
+                    if turn.cancel_event.is_set():
+                        raise BridgeTimeoutError("ARIS turn was cancelled before execution.")
+
                     orch.handle_request(
                         clean_message,
                         **req_kwargs,
                     )
-                    reply = accumulator.get_reply()
-                    if reply.startswith("ARIS: "):
-                        reply = reply[6:].strip()
-                    return reply
+                    if not turn.cancel_event.is_set():
+                        reply = accumulator.get_reply()
+                        if reply.startswith("ARIS: "):
+                            reply = reply[6:].strip()
+                        result_reply = reply
+                except BaseException as exc:
+                    result_err = exc
                 finally:
-                    orch.stream_text_callback = old_stream
-                    orch.tts_enqueue_callback = old_tts
+                    with self._worker_state_lock:
+                        if orch.stream_text_callback is _scoped_stream_cb:
+                            orch.stream_text_callback = old_stream
+                        if orch.tts_enqueue_callback is _scoped_tts_cb:
+                            orch.tts_enqueue_callback = old_tts
+                        self._cancelled_worker_idents.discard(thread_ident)
+                        if self._active_turn is turn:
+                            self._active_turn = None
+                        self._prune_abandoned_workers_locked()
+                        turn.done_event.set()
+                    if not loop.is_closed():
+                        try:
+                            loop.call_soon_threadsafe(_resolve_future, result_reply, result_err)
+                        except RuntimeError:
+                            pass
+
+            worker = threading.Thread(
+                target=_run_turn,
+                name=f"aris-turn-{turn.turn_id}",
+                daemon=True,
+            )
+            with self._worker_state_lock:
+                turn.thread = worker
+            worker.start()
 
             try:
-                reply_text = await asyncio.wait_for(
-                    asyncio.to_thread(_run_turn),
+                reply_text, worker_err = await asyncio.wait_for(
+                    done_future,
                     timeout=self._request_timeout,
                 )
             except asyncio.TimeoutError as exc:
+                _mark_turn_abandoned()
                 state_mgr.set_state(BotStates.ERROR, "Request timed out.")
                 raise BridgeTimeoutError(
                     f"ARIS processing timed out after {self._request_timeout:.1f}s."
                 ) from exc
-            except BridgeForbiddenError:
+            except asyncio.CancelledError:
+                _mark_turn_abandoned()
                 raise
-            except SessionOwnershipError as exc:
-                raise BridgeForbiddenError(str(exc)) from exc
-            except Exception as exc:
+
+            if worker_err is not None:
+                if isinstance(worker_err, BridgeForbiddenError):
+                    raise worker_err
+                if isinstance(worker_err, SessionOwnershipError):
+                    raise BridgeForbiddenError(str(worker_err)) from worker_err
+                if isinstance(worker_err, BridgeError):
+                    raise worker_err
                 state_mgr.set_state(BotStates.ERROR, "Processing failed.")
-                logger.exception("ARIS Orchestrator raised an error while handling message.")
-                raise BridgeError(f"ARIS processing failed: {exc}") from exc
+                logger.exception("ARIS Orchestrator raised an error while handling message.", exc_info=worker_err)
+                raise BridgeError(f"ARIS processing failed: {worker_err}") from worker_err
+
+            reply_text = reply_text or ""
 
             await self._flush_state_callbacks()
 
@@ -798,7 +963,9 @@ class ARISBridge:
 
         return {
             "initialized": self._initialized and orch is not None,
-            "busy": self._lock.locked(),
+            "busy": self.is_busy,
+            "active_worker_alive": self.active_worker_alive,
+            "abandoned_workers": self.abandoned_worker_count,
             "text_model": getattr(llm_mgr, "text_model", None),
             "vision_model": getattr(llm_mgr, "vision_model", None),
             "ollama_reachable": self._probe_ollama(),

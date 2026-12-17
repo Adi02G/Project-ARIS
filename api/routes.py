@@ -25,6 +25,7 @@ from api.schemas import (
     TranscribeResponse,
     VisionResponse,
 )
+from agents.audio_agent import InvalidVoiceModelError, resolve_piper_voice_model
 from api.adapters import (
     ClientIdentity,
     ForbiddenError,
@@ -209,14 +210,24 @@ async def synthesize(
     if synthesize_func is None:
         raise APIError(503, "backend_unavailable", "Speech synthesizer is not initialized on this server.")
 
+    try:
+        resolved_model = resolve_piper_voice_model(req.voice_model)
+    except InvalidVoiceModelError as exc:
+        raise APIError(400, "invalid_voice_model", str(exc)) from exc
+
+    canonical_voice_model = f"piper/{resolved_model.name}"
+
     async with lock_mgr.acquire_timeout(timeout=10.0):
         try:
-            if req.voice_model:
-                wav_bytes = await anyio.to_thread.run_sync(synthesize_func, req.text, req.voice_model)
+            if req.voice_model is not None:
+                wav_bytes = await anyio.to_thread.run_sync(synthesize_func, req.text, canonical_voice_model)
             else:
                 wav_bytes = await anyio.to_thread.run_sync(synthesize_func, req.text)
-        except Exception as e:
-            raise APIError(500, "synthesis_failed", f"Speech synthesis failed: {str(e)}")
+        except InvalidVoiceModelError as exc:
+            raise APIError(400, "invalid_voice_model", str(exc)) from exc
+        except Exception:
+            logger.exception("Speech synthesis failed cleanly without leaking path details.")
+            raise APIError(500, "synthesis_failed", "Speech synthesis failed.")
 
     if not wav_bytes:
         raise APIError(500, "synthesis_failed", "Synthesizer produced empty audio output.")

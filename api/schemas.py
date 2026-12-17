@@ -9,6 +9,8 @@ import math
 from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field, field_validator
 
+from agents.audio_agent import InvalidVoiceModelError, validate_piper_voice_model_input
+
 
 class HealthResponse(BaseModel):
     """Liveness and non-invasive readiness status."""
@@ -81,8 +83,19 @@ class SynthesizeRequest(BaseModel):
     voice_model: Optional[str] = Field(
         default=None,
         max_length=256,
-        description="Optional Piper ONNX model name or path. Defaults to system configured voice."
+        description="Optional approved Piper ONNX voice model identifier. Defaults to system configured voice."
     )
+
+    @field_validator("voice_model")
+    @classmethod
+    def validate_voice_model(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        try:
+            filename = validate_piper_voice_model_input(v)
+        except InvalidVoiceModelError as exc:
+            raise ValueError(str(exc)) from exc
+        return f"piper/{filename}"
 
     @field_validator("text")
     @classmethod

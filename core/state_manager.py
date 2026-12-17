@@ -197,12 +197,13 @@ class StateManager:
             self.current_state = state
             if message is not None:
                 self.status_message = message
+            status_msg = self.status_message
             listeners = list(self._listeners)
 
         # Notify UI / external listeners
         for listener in listeners:
             try:
-                listener(state, self.status_message, cam_path)
+                listener(state, status_msg, cam_path)
             except Exception as e:
                 print(f"[STATE ERROR] Listener failed: {e}", flush=True)
 

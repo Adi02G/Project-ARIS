@@ -16,3 +16,21 @@
 
 // Optional operator API key fallback (leave empty "" when using per-device ARIS_DEVICE_TOKEN)
 #define ARIS_API_KEY ""
+
+// ---------------------------------------------------------------------------
+// TLS / HTTPS & WSS Configuration (Step 7 Secure Transport)
+// Set ARIS_USE_TLS 1 for encrypted LAN operation with CA certificate verification.
+// Leave 0 only for isolated cleartext local bench testing without TLS.
+// Never use WiFiClientSecure::setInsecure() in production.
+// ---------------------------------------------------------------------------
+#define ARIS_USE_TLS 0
+
+// Paste your trusted local Root CA PEM certificate below when ARIS_USE_TLS is 1.
+// The server certificate must include your LAN IP or hostname in SubjectAltName (SAN).
+#define ARIS_ROOT_CA_PEM ""
+/*
+#define ARIS_ROOT_CA_PEM \
+"-----BEGIN CERTIFICATE-----\n" \
+"YOUR_ROOT_CA_BASE64_LINES_HERE\n" \
+"-----END CERTIFICATE-----\n"
+*/

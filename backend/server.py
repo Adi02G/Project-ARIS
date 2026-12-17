@@ -55,7 +55,13 @@ from backend.aris_bridge import (
     load_aris_runtime_config,
 )
 from backend.audio_service import AudioService
-from backend.config import BackendConfig, configure_logging, validate_network_binding
+from backend.config import (
+    BackendConfig,
+    LOOPBACK_HOSTS,
+    configure_logging,
+    validate_network_binding,
+    validate_tls_config,
+)
 from backend.connection_manager import ConnectionManager, DuplicateConnectionError
 from backend.device_manager import DeviceManager, TelemetryValidationError
 from backend.expression_manager import ExpressionManager, SystemState
@@ -166,7 +172,25 @@ def create_app(
         client_keys=cfg.client_keys,
         device_keys=cfg.device_keys,
     )
+    native_tls_active = validate_tls_config(
+        host=cfg.host,
+        allow_lan=cfg.allow_lan,
+        tls_enabled=cfg.tls_enabled,
+        ssl_certfile=cfg.ssl_certfile,
+        ssl_keyfile=cfg.ssl_keyfile,
+        ssl_ca_certs=cfg.ssl_ca_certs,
+        behind_tls_proxy=cfg.behind_tls_proxy,
+        require_tls_on_lan=cfg.require_tls_on_lan,
+    )
+    effective_tls = bool(native_tls_active or cfg.behind_tls_proxy)
     logger = configure_logging(cfg.log_level)
+
+    is_loopback_bind = (cfg.host or "").strip() in LOOPBACK_HOSTS
+    if (cfg.allow_lan or not is_loopback_bind) and not effective_tls:
+        logger.warning(
+            "SECURITY WARNING: Non-loopback/LAN mode started without TLS (cleartext HTTP/WS). "
+            "Configure ARIS_SSL_CERTFILE+ARIS_SSL_KEYFILE or ARIS_BEHIND_TLS_PROXY=true for encrypted LAN transport."
+        )
 
     client_registry, device_registry = build_auth_registries(
         api_key=cfg.api_key,
@@ -175,7 +199,11 @@ def create_app(
     )
     auth_enabled = len(client_registry) > 0 or len(device_registry) > 0
     allowed_device_ids = tuple(cfg.allowed_device_ids)
-    allowed_origin_set = build_allowed_origin_set(cfg.allowed_origins, port=cfg.port)
+    allowed_origin_set = build_allowed_origin_set(
+        cfg.allowed_origins,
+        port=cfg.port,
+        tls_enabled=effective_tls,
+    )
     ticket_store = WebSocketTicketStore(ticket_ttl_seconds=cfg.ws_ticket_ttl_seconds)
     rate_limiter = SlidingWindowRateLimiter()
 
@@ -270,6 +298,16 @@ def create_app(
     app.state.auth_enabled = auth_enabled
     app.state.ticket_store = ticket_store
     app.state.rate_limiter = rate_limiter
+
+    def _is_request_https(request: Request) -> bool:
+        """Determine whether the current request arrived over TLS (native or trusted proxy)."""
+        if native_tls_active or request.url.scheme.lower() == "https":
+            return True
+        if cfg.behind_tls_proxy:
+            forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+            if forwarded_proto == "https":
+                return True
+        return False
 
     def _authenticate_http_request(request: Request) -> Optional[ClientIdentity]:
         """Resolve server-verified ClientIdentity from credentials or loopback principal token."""
@@ -481,6 +519,7 @@ def create_app(
                 key="aris_client_token",
                 value=minted,
                 httponly=True,
+                secure=_is_request_https(request),
                 samesite="lax",
                 path="/",
             )
@@ -786,6 +825,7 @@ def create_app(
             "agent_initialized": agent_status["initialized"],
             "audio_ready": aud_svc.ready,
             "auth_required": auth_enabled,
+            "tls_enabled": effective_tls,
             "timestamp": time.time(),
         }
 
@@ -801,6 +841,7 @@ def create_app(
                 key="aris_csrf_token",
                 value=csrf_token,
                 httponly=False,
+                secure=_is_request_https(request),
                 samesite="lax",
                 path="/",
             )
@@ -1672,15 +1713,52 @@ def main(argv: Optional[list[str]] = None) -> None:
         default=None,
         help="API key override for LAN or protected mode (falls back to ARIS_API_KEY)",
     )
+    parser.add_argument(
+        "--ssl-certfile",
+        default=None,
+        help="Path to PEM TLS server certificate for HTTPS/WSS (falls back to ARIS_SSL_CERTFILE)",
+    )
+    parser.add_argument(
+        "--ssl-keyfile",
+        default=None,
+        help="Path to PEM TLS server private key for HTTPS/WSS (falls back to ARIS_SSL_KEYFILE)",
+    )
+    parser.add_argument(
+        "--ssl-ca-certs",
+        default=None,
+        help="Optional CA bundle PEM path (falls back to ARIS_SSL_CA_CERTS)",
+    )
+    parser.add_argument(
+        "--behind-tls-proxy",
+        action="store_true",
+        default=base_cfg.behind_tls_proxy,
+        help="Trust HTTPS proxy forwarding headers from loopback reverse proxy (ARIS_BEHIND_TLS_PROXY)",
+    )
+    parser.add_argument(
+        "--require-tls-on-lan",
+        action="store_true",
+        default=base_cfg.require_tls_on_lan,
+        help="Refuse LAN binding unless TLS or behind-tls-proxy is configured (ARIS_REQUIRE_TLS_ON_LAN)",
+    )
     args = parser.parse_args(argv)
 
     resolved_key = args.api_key.strip() if isinstance(args.api_key, str) and args.api_key.strip() else base_cfg.api_key
+    cert_path = Path(args.ssl_certfile).resolve() if args.ssl_certfile else base_cfg.ssl_certfile
+    key_path = Path(args.ssl_keyfile).resolve() if args.ssl_keyfile else base_cfg.ssl_keyfile
+    ca_path = Path(args.ssl_ca_certs).resolve() if args.ssl_ca_certs else base_cfg.ssl_ca_certs
+    tls_flag = base_cfg.tls_enabled or (cert_path is not None and key_path is not None)
     cfg = replace(
         base_cfg,
         host=(args.host or "").strip() or "127.0.0.1",
         port=args.port,
         allow_lan=bool(args.lan),
         api_key=resolved_key,
+        tls_enabled=tls_flag,
+        ssl_certfile=cert_path,
+        ssl_keyfile=key_path,
+        ssl_ca_certs=ca_path,
+        behind_tls_proxy=bool(args.behind_tls_proxy),
+        require_tls_on_lan=bool(args.require_tls_on_lan),
     )
 
     logger = configure_logging(cfg.log_level)
@@ -1692,18 +1770,33 @@ def main(argv: Optional[list[str]] = None) -> None:
             client_keys=cfg.client_keys,
             device_keys=cfg.device_keys,
         )
+        native_tls_active = validate_tls_config(
+            host=cfg.host,
+            allow_lan=cfg.allow_lan,
+            tls_enabled=cfg.tls_enabled,
+            ssl_certfile=cfg.ssl_certfile,
+            ssl_keyfile=cfg.ssl_keyfile,
+            ssl_ca_certs=cfg.ssl_ca_certs,
+            behind_tls_proxy=cfg.behind_tls_proxy,
+            require_tls_on_lan=cfg.require_tls_on_lan,
+        )
     except ValueError as exc:
         logger.error("Startup validation failed: %s", exc)
         sys.exit(1)
 
     app = create_app(config=cfg)
-    uvicorn.run(
-        app,
-        host=cfg.host,
-        port=cfg.port,
-        workers=1,
-        log_level=cfg.log_level.lower(),
-    )
+    uvicorn_kwargs: Dict[str, Any] = {
+        "host": cfg.host,
+        "port": cfg.port,
+        "workers": 1,
+        "log_level": cfg.log_level.lower(),
+    }
+    if native_tls_active:
+        uvicorn_kwargs["ssl_certfile"] = str(cfg.ssl_certfile)
+        uvicorn_kwargs["ssl_keyfile"] = str(cfg.ssl_keyfile)
+        if cfg.ssl_ca_certs is not None:
+            uvicorn_kwargs["ssl_ca_certs"] = str(cfg.ssl_ca_certs)
+    uvicorn.run(app, **uvicorn_kwargs)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,60 @@ def validate_network_binding(
         )
 
 
+def _resolve_optional_path(raw: Optional[str]) -> Optional[Path]:
+    if raw is None or not raw.strip():
+        return None
+    cand = Path(raw.strip())
+    if not cand.is_absolute():
+        cand = (REPO_ROOT / cand).resolve()
+    return cand
+
+
+def validate_tls_config(
+    *,
+    host: str,
+    allow_lan: bool,
+    tls_enabled: bool = False,
+    ssl_certfile: Optional[Path] = None,
+    ssl_keyfile: Optional[Path] = None,
+    ssl_ca_certs: Optional[Path] = None,
+    behind_tls_proxy: bool = False,
+    require_tls_on_lan: bool = False,
+) -> bool:
+    """Validate TLS certificate/key paths and optional strict LAN TLS enforcement.
+
+    Returns True when native Uvicorn TLS termination is active, False otherwise.
+    """
+    has_cert = ssl_certfile is not None
+    has_key = ssl_keyfile is not None
+    if has_cert != has_key:
+        raise ValueError("Both ARIS_SSL_CERTFILE and ARIS_SSL_KEYFILE must be configured together.")
+
+    if tls_enabled and not (has_cert and has_key):
+        raise ValueError("ARIS_TLS_ENABLED=true requires both ARIS_SSL_CERTFILE and ARIS_SSL_KEYFILE.")
+
+    for label, path_obj in (
+        ("ARIS_SSL_CERTFILE", ssl_certfile),
+        ("ARIS_SSL_KEYFILE", ssl_keyfile),
+        ("ARIS_SSL_CA_CERTS", ssl_ca_certs),
+    ):
+        if path_obj is not None:
+            if not path_obj.is_file():
+                raise ValueError(f"Configured {label} file does not exist.")
+            if path_obj.stat().st_size == 0:
+                raise ValueError(f"Configured {label} file is empty.")
+
+    native_tls_active = bool(has_cert and has_key)
+    clean_host = (host or "").strip()
+    is_loopback = clean_host in LOOPBACK_HOSTS
+    if require_tls_on_lan and (allow_lan or not is_loopback) and not (native_tls_active or behind_tls_proxy):
+        raise ValueError(
+            "ARIS_REQUIRE_TLS_ON_LAN=true forbids cleartext LAN exposure. "
+            "Configure ARIS_SSL_CERTFILE + ARIS_SSL_KEYFILE (HTTPS/WSS) or ARIS_BEHIND_TLS_PROXY=true."
+        )
+    return native_tls_active
+
+
 def _load_dotenv_if_present(env_path: Optional[Path] = None) -> None:
     """Load key=value pairs from .env without overriding existing environment variables."""
     target = env_path or (REPO_ROOT / ".env")
@@ -128,6 +182,12 @@ class BackendConfig:
     ws_rate_limit_window_seconds: float = 10.0
     max_json_body_bytes: int = 65536
     max_ws_message_bytes: int = 16384
+    tls_enabled: bool = False
+    ssl_certfile: Optional[Path] = None
+    ssl_keyfile: Optional[Path] = None
+    ssl_ca_certs: Optional[Path] = None
+    behind_tls_proxy: bool = False
+    require_tls_on_lan: bool = False
 
     @classmethod
     def from_env(cls, env_file: Optional[Path] = None) -> "BackendConfig":
@@ -183,6 +243,16 @@ class BackendConfig:
             min_val=256,
             max_val=1048576,
         )
+        ssl_certfile = _resolve_optional_path(os.environ.get("ARIS_SSL_CERTFILE"))
+        ssl_keyfile = _resolve_optional_path(os.environ.get("ARIS_SSL_KEYFILE"))
+        ssl_ca_certs = _resolve_optional_path(os.environ.get("ARIS_SSL_CA_CERTS"))
+        tls_env_raw = os.environ.get("ARIS_TLS_ENABLED")
+        tls_enabled = _parse_bool(
+            tls_env_raw,
+            default=bool(ssl_certfile is not None and ssl_keyfile is not None),
+        )
+        behind_tls_proxy = _parse_bool(os.environ.get("ARIS_BEHIND_TLS_PROXY"), default=False)
+        require_tls_on_lan = _parse_bool(os.environ.get("ARIS_REQUIRE_TLS_ON_LAN"), default=False)
 
         return cls(
             host=host,
@@ -207,6 +277,12 @@ class BackendConfig:
             ws_rate_limit_window_seconds=ws_rl_win,
             max_json_body_bytes=max_json_bytes,
             max_ws_message_bytes=max_ws_bytes,
+            tls_enabled=tls_enabled,
+            ssl_certfile=ssl_certfile,
+            ssl_keyfile=ssl_keyfile,
+            ssl_ca_certs=ssl_ca_certs,
+            behind_tls_proxy=behind_tls_proxy,
+            require_tls_on_lan=require_tls_on_lan,
         )
 
 

@@ -54,3 +54,10 @@ ehthumbs.db
 **/build/
 firmware/**/build/
 
+# --- Local TLS Certificates & Private Keys ---
+certs/
+*.key
+*.pem
+*.p12
+*.pfx
+

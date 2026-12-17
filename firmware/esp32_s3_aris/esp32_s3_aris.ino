@@ -17,6 +17,7 @@
 
 #include <WiFi.h>
 #include <WiFiClient.h>
+#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Wire.h>
 #include <ESP_I2S.h>
@@ -49,6 +50,18 @@
 
 #ifndef ARIS_DEVICE_TOKEN
   #define ARIS_DEVICE_TOKEN ARIS_API_KEY
+#endif
+
+#ifndef ARIS_USE_TLS
+  #define ARIS_USE_TLS 0
+#endif
+
+#ifndef ARIS_ROOT_CA_PEM
+  #define ARIS_ROOT_CA_PEM ""
+#endif
+
+#if ARIS_USE_TLS
+  // Verify CA PEM is present at compile-time; also checked fail-closed at runtime before TLS use.
 #endif
 
 // ---------------------------------------------------------------------------
@@ -121,10 +134,22 @@ unsigned long lastOledDrawMs = 0;
 // Helper Functions
 // ---------------------------------------------------------------------------
 String buildHttpUrl(const String& path) {
-  if (path.startsWith("http://") || path.startsWith("https://")) {
+  if (path.startsWith("https://")) {
     return path;
   }
+  if (path.startsWith("http://")) {
+#if ARIS_USE_TLS
+    // Reject silent downgrade to cleartext when TLS mode is enabled
+    return "";
+#else
+    return path;
+#endif
+  }
+#if ARIS_USE_TLS
+  String url = "https://";
+#else
   String url = "http://";
+#endif
   url += ARIS_SERVER_HOST;
   url += ":";
   url += String(ARIS_SERVER_PORT);
@@ -309,13 +334,31 @@ void captureAndUploadVoiceTurn(bool buttonHeld) {
   free(wavBuf);
 
   String turnUrl = buildHttpUrl("/api/audio/turn");
-  WiFiClient client;
+  if (turnUrl.length() == 0) {
+    free(payload);
+    setLocalMood(EXPR_ERROR, "TLS ERR");
+    return;
+  }
   HTTPClient http;
   http.setConnectTimeout(HTTP_TIMEOUT_MS);
   http.setTimeout(AUDIO_TURN_TIMEOUT_MS);
 
   Serial.printf("[AUDIO] POST %s (%u bytes)...\n", turnUrl.c_str(), (unsigned int)totalLen);
-  if (!http.begin(client, turnUrl)) {
+#if ARIS_USE_TLS
+  if (strlen(ARIS_ROOT_CA_PEM) == 0) {
+    Serial.println("[TLS ERROR] ARIS_ROOT_CA_PEM is empty; refusing unverified HTTPS POST.");
+    free(payload);
+    setLocalMood(EXPR_ERROR, "CA ERR");
+    return;
+  }
+  WiFiClientSecure client;
+  client.setCACert(ARIS_ROOT_CA_PEM);
+  bool begun = http.begin(client, turnUrl);
+#else
+  WiFiClient client;
+  bool begun = http.begin(client, turnUrl);
+#endif
+  if (!begun) {
     free(payload);
     setLocalMood(EXPR_ERROR, "HTTP ERR");
     return;
@@ -367,13 +410,30 @@ void playAudioFromUrl(const String& audioPath) {
   i2sMic.end();
 
   String fullUrl = buildHttpUrl(audioPath);
-  WiFiClient client;
+  if (fullUrl.length() == 0) {
+    Serial.println("[TLS ERROR] Refusing cleartext audio download when ARIS_USE_TLS is enabled.");
+    audioMode = AUDIO_IDLE;
+    return;
+  }
   HTTPClient http;
   http.setConnectTimeout(HTTP_TIMEOUT_MS);
   http.setTimeout(HTTP_TIMEOUT_MS);
 
   Serial.println("[SPK] Streaming WAV: " + fullUrl);
-  if (!http.begin(client, fullUrl)) {
+#if ARIS_USE_TLS
+  if (strlen(ARIS_ROOT_CA_PEM) == 0) {
+    Serial.println("[TLS ERROR] ARIS_ROOT_CA_PEM is empty; refusing unverified HTTPS audio GET.");
+    audioMode = AUDIO_IDLE;
+    return;
+  }
+  WiFiClientSecure client;
+  client.setCACert(ARIS_ROOT_CA_PEM);
+  bool begun = http.begin(client, fullUrl);
+#else
+  WiFiClient client;
+  bool begun = http.begin(client, fullUrl);
+#endif
+  if (!begun) {
     audioMode = AUDIO_IDLE;
     return;
   }
@@ -587,7 +647,15 @@ void initWebSocket() {
   if (extraHeaders.length() > 0) {
     webSocket.setExtraHeaders(extraHeaders.c_str());
   }
+#if ARIS_USE_TLS
+  if (strlen(ARIS_ROOT_CA_PEM) == 0) {
+    Serial.println("[TLS ERROR] ARIS_ROOT_CA_PEM is empty; refusing unverified WSS connection.");
+    return;
+  }
+  webSocket.beginSslWithCA(ARIS_SERVER_HOST, ARIS_SERVER_PORT, wsPath.c_str(), ARIS_ROOT_CA_PEM);
+#else
   webSocket.begin(ARIS_SERVER_HOST, ARIS_SERVER_PORT, wsPath.c_str());
+#endif
   webSocket.onEvent(onWebSocketEvent);
   webSocket.setReconnectInterval(5000);
 }

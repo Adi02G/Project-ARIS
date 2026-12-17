@@ -872,8 +872,11 @@ class Orchestrator:
         img_path: Optional[str],
         record_turn_func: Optional[Callable[[str, str], None]],
         client_scopes: Optional[Iterable[str]] = None,
+        is_interrupted_func: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Execute validated TaskPlan via PlanExecutor and handle speech synthesis and turn recording."""
+        if self._is_interrupted(is_interrupted_func):
+            return True
         effective_scopes = resolve_effective_scopes("legacy", client_scopes)
         valid, rejection_reason = self._validate_plan_execution(
             plan,
@@ -897,8 +900,11 @@ class Orchestrator:
         try:
             exec_kwargs: Dict[str, Any] = {}
             try:
-                if "client_scopes" in inspect.signature(self.plan_executor.execute).parameters:
+                sig_params = inspect.signature(self.plan_executor.execute).parameters
+                if "client_scopes" in sig_params:
                     exec_kwargs["client_scopes"] = effective_scopes
+                if is_interrupted_func is not None and "is_interrupted_func" in sig_params:
+                    exec_kwargs["is_interrupted_func"] = is_interrupted_func
             except (TypeError, ValueError):
                 pass
             exec_result = self.plan_executor.execute(plan, **exec_kwargs)
@@ -998,11 +1004,24 @@ class Orchestrator:
         else:
             final_response_text = "Task completed successfully."
 
+        if self._is_interrupted(is_interrupted_func):
+            return True
+
         clean_spoken = _clean_for_speech(final_response_text)
         self._speak_and_record(clean_spoken, img_path)
         if record_turn_func:
             record_turn_func(text, clean_spoken)
         return True
+
+    @staticmethod
+    def _is_interrupted(is_interrupted_func: Optional[Callable[[], bool]]) -> bool:
+        """Safely check cooperative cancellation callback."""
+        if not callable(is_interrupted_func):
+            return False
+        try:
+            return bool(is_interrupted_func())
+        except Exception:
+            return False
 
     def handle_request(
         self,
@@ -1015,6 +1034,8 @@ class Orchestrator:
         client_scopes: Optional[Iterable[str]] = None,
     ):
         """Coordinate LLM reasoning, state updates, tool dispatch, and speech synthesis."""
+        if self._is_interrupted(is_interrupted_func):
+            return
         active_session_id = (
             session_id.strip()
             if isinstance(session_id, str) and session_id.strip()
@@ -1059,6 +1080,8 @@ class Orchestrator:
 
         def _record_completed_turn(user_msg: str, assistant_msg: str):
             nonlocal turn_recorded
+            if self._is_interrupted(is_interrupted_func):
+                return
             if not turn_recorded:
                 success = self.record_turn(
                     user_msg,
@@ -1105,12 +1128,16 @@ class Orchestrator:
                         img_path=img_path,
                         record_turn_func=_record_completed_turn,
                         client_scopes=effective_scopes,
+                        is_interrupted_func=is_interrupted_func,
                     )
                     if handled:
                         return
             except Exception as plan_err:
                 print(f"[ORCHESTRATOR] Task planner invocation failed: {plan_err}", flush=True)
                 # Fall through cleanly to standard intent routing
+
+        if self._is_interrupted(is_interrupted_func):
+            return
 
         # 1. Classify User Intent
         intent_result = self.intent_router.classify(text, img_path=img_path)
@@ -1168,6 +1195,9 @@ class Orchestrator:
 
             context_items = []
             for act in intent_result.actions_needed:
+                if self._is_interrupted(is_interrupted_func):
+                    self.state_manager.sound_manager.stop_thinking_sound_loop()
+                    return
                 action_name = act.get("action")
                 val = act.get("value") or act.get("query")
                 res = self.execute_action(
@@ -1179,6 +1209,10 @@ class Orchestrator:
                     safe_val = sanitize_untrusted_text(str(val or action_name), max_length=200)
                     safe_res = sanitize_untrusted_text(str(res), max_length=2000)
                     context_items.append(f"{safe_val}: {safe_res}")
+
+            if self._is_interrupted(is_interrupted_func):
+                self.state_manager.sound_manager.stop_thinking_sound_loop()
+                return
 
             context_str = "\n".join(context_items) if context_items else "No external context available."
             fenced_context = wrap_untrusted_evidence("LIVE_CONTEXT", context_str)
@@ -1201,6 +1235,8 @@ class Orchestrator:
             target_model = self.llm_manager.text_model
             final_text = self.llm_manager.chat(synthesis_prompt, model=target_model)
             self.state_manager.sound_manager.stop_thinking_sound_loop()
+            if self._is_interrupted(is_interrupted_func):
+                return
             self._speak_and_record(final_text, img_path)
             _record_completed_turn(text, final_text)
             return
@@ -1281,6 +1317,8 @@ class Orchestrator:
                 target_model = self.llm_manager.text_model
                 final_text = self.llm_manager.chat(summary_prompt, model=target_model, options={"temperature": 0.1})
                 self.state_manager.sound_manager.stop_thinking_sound_loop()
+                if self._is_interrupted(is_interrupted_func):
+                    return
                 self._speak_and_record(final_text, img_path)
                 _record_completed_turn(text, final_text)
                 return
@@ -1398,6 +1436,10 @@ class Orchestrator:
                             self.tts_enqueue_callback(clean)
                     sentence_buffer = ""
 
+            if was_interrupted or self._is_interrupted(is_interrupted_func):
+                self.state_manager.sound_manager.stop_thinking_sound_loop()
+                return
+
             # Handle action tools
             if is_action_mode:
                 action_data = self.extract_action(full_response)
@@ -1487,6 +1529,8 @@ class Orchestrator:
 
                         final_text = self.llm_manager.chat(summary_prompt, model=target_model)
                         self.state_manager.sound_manager.stop_thinking_sound_loop()
+                        if self._is_interrupted(is_interrupted_func):
+                            return
                         self._speak_and_record(final_text, img_path)
                         _record_completed_turn(text, final_text)
                 else:

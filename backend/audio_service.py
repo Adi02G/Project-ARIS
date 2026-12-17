@@ -9,7 +9,13 @@ import threading
 import time
 from typing import Optional
 
-from agents.audio_agent import AudioAgent, synthesize_wav
+from agents.audio_agent import (
+    AudioAgent,
+    DEFAULT_PIPER_VOICE_MODEL,
+    resolve_piper_voice_model,
+    synthesize_wav,
+    validate_piper_voice_model_input,
+)
 
 
 logger = logging.getLogger("aris.backend.audio")
@@ -88,16 +94,18 @@ class AudioService:
     def __init__(
         self,
         audio_agent: Optional[AudioAgent] = None,
-        voice_model: str = "piper/en_GB-semaine-medium.onnx",
+        voice_model: str = DEFAULT_PIPER_VOICE_MODEL,
         cache: Optional[AudioCache] = None,
     ) -> None:
         self._audio_agent = audio_agent
-        self._voice_model = voice_model
+        filename = validate_piper_voice_model_input(voice_model)
+        self._voice_model = f"piper/{filename}"
         self._cache = cache or AudioCache()
         self._stt_lock = asyncio.Lock()
         self._tts_lock = asyncio.Lock()
 
     def initialize(self) -> None:
+        resolve_piper_voice_model(self._voice_model)
         if self._audio_agent is None:
             self._audio_agent = AudioAgent(voice_model=self._voice_model)
         logger.info("AudioService ready (voice_model=%s)", self._voice_model)

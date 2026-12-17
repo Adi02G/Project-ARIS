@@ -12,10 +12,12 @@ echo   Starting FastAPI + WebSocket Backend ^& Web UI...
 echo ======================================================================
 echo.
 echo   Bind Host          : %ARIS_BACKEND_HOST%
-echo   Web UI (Browser)   : http://127.0.0.1:%ARIS_BACKEND_PORT%
+echo   Web UI (Browser)   : http://127.0.0.1:%ARIS_BACKEND_PORT% (or https:// when TLS is enabled in .env)
 echo   LAN Mode (ESP32)   : Disabled by default. To expose on LAN, set
 echo                        ARIS_BACKEND_HOST=0.0.0.0, ARIS_ALLOW_LAN=true,
-echo                        and a strong ARIS_API_KEY in .env or environment.
+echo                        a strong ARIS_API_KEY / ARIS_DEVICE_KEYS, and
+echo                        HTTPS/WSS TLS (ARIS_SSL_CERTFILE + ARIS_SSL_KEYFILE
+echo                        or ARIS_BEHIND_TLS_PROXY=true + ARIS_REQUIRE_TLS_ON_LAN=true).
 echo   Press CTRL+C to stop cleanly.
 echo.
 

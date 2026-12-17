@@ -11,7 +11,9 @@ Encapsulates:
 import io
 import json
 import math
+import ntpath
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -19,7 +21,7 @@ import sys
 import threading
 import time
 import wave
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Iterable, List, Optional
 
 import numpy as np
 import scipy.signal
@@ -31,6 +33,158 @@ DEFAULT_WHISPER_INITIAL_PROMPT: str = (
 )
 DEFAULT_WHISPER_VAD_THRESHOLD: float = 0.70
 _UNSET_PROMPT = object()
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+PIPER_MODELS_DIR: Path = (_REPO_ROOT / "piper").resolve()
+DEFAULT_PIPER_VOICE_MODEL: str = "piper/en_GB-semaine-medium.onnx"
+APPROVED_PIPER_VOICE_MODELS: frozenset[str] = frozenset(
+    {
+        "en_GB-semaine-medium.onnx",
+    }
+)
+
+
+class InvalidVoiceModelError(ValueError):
+    """Raised when a requested Piper voice model or companion config fails security validation."""
+
+
+def validate_piper_voice_model_input(
+    voice_model: Optional[str],
+    *,
+    dir_name: str = "piper",
+    allowlist: Optional[Iterable[str]] = None,
+) -> str:
+    """Validate and canonicalize a Piper ONNX voice model identifier lexically.
+
+    Accepts None (maps to DEFAULT_PIPER_VOICE_MODEL) or either a bare approved filename
+    ('en_GB-semaine-medium.onnx') or 'piper/<approved>.onnx'. Rejects traversal ('..', '.'),
+    UNC paths, Windows drive prefixes, colons, absolute paths, arbitrary directories, symlinks/special
+    chars, non-.onnx extensions, and unapproved model names. Error messages never expose local paths.
+    """
+    allowed = frozenset(allowlist) if allowlist is not None else APPROVED_PIPER_VOICE_MODELS
+
+    if voice_model is None:
+        raw = DEFAULT_PIPER_VOICE_MODEL
+    elif not isinstance(voice_model, str):
+        raise InvalidVoiceModelError("Voice model must be a string identifier.")
+    else:
+        raw = voice_model.strip()
+
+    if not raw:
+        raise InvalidVoiceModelError("Voice model identifier cannot be empty.")
+
+    if "\x00" in raw or any(ord(ch) < 32 for ch in raw):
+        raise InvalidVoiceModelError("Voice model identifier contains invalid control characters.")
+
+    if raw.startswith("\\\\") or raw.startswith("//"):
+        raise InvalidVoiceModelError("Network/UNC voice model paths are not permitted.")
+
+    drive, _ = ntpath.splitdrive(raw)
+    if drive or ":" in raw:
+        raise InvalidVoiceModelError("Drive-qualified voice model paths are not permitted.")
+
+    if raw.startswith("/") or raw.startswith("\\") or os.path.isabs(raw) or Path(raw).is_absolute():
+        raise InvalidVoiceModelError("Absolute voice model paths are not permitted.")
+
+    if "%" in raw:
+        raise InvalidVoiceModelError("Encoded characters are not permitted in voice model identifiers.")
+
+    normalized = raw.replace("\\", "/")
+    if normalized.endswith("/") or "//" in normalized:
+        raise InvalidVoiceModelError("Malformed voice model path syntax.")
+
+    parts = normalized.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise InvalidVoiceModelError("Path traversal segments are not permitted in voice model identifiers.")
+
+    if len(parts) == 1:
+        filename = parts[0]
+    elif len(parts) == 2 and parts[0] == dir_name:
+        filename = parts[1]
+    else:
+        raise InvalidVoiceModelError("Voice model must reference a file inside the approved Piper directory.")
+
+    if not filename.endswith(".onnx"):
+        raise InvalidVoiceModelError("Voice model must be an approved .onnx file.")
+
+    if filename not in allowed:
+        raise InvalidVoiceModelError("Requested voice model is not in the approved server allowlist.")
+
+    return filename
+
+
+def resolve_piper_voice_model(
+    voice_model: Optional[str] = None,
+    *,
+    models_dir: Optional[Path] = None,
+    allowlist: Optional[Iterable[str]] = None,
+) -> Path:
+    """Resolve an approved Piper ONNX voice model path with strict containment and symlink checks."""
+    base_dir = Path(models_dir) if models_dir is not None else PIPER_MODELS_DIR
+    try:
+        resolved_base = base_dir.resolve(strict=True)
+    except OSError as exc:
+        raise InvalidVoiceModelError("Approved Piper models directory is unavailable.") from exc
+
+    if not resolved_base.is_dir():
+        raise InvalidVoiceModelError("Approved Piper models location is not a directory.")
+
+    filename = validate_piper_voice_model_input(
+        voice_model,
+        dir_name=base_dir.name if models_dir is not None else "piper",
+        allowlist=allowlist,
+    )
+
+    candidate = resolved_base / filename
+    try:
+        resolved_candidate = candidate.resolve(strict=False)
+    except OSError as exc:
+        raise InvalidVoiceModelError("Unable to resolve requested voice model safely.") from exc
+
+    if not resolved_candidate.is_relative_to(resolved_base) or resolved_candidate.parent != resolved_base:
+        raise InvalidVoiceModelError("Voice model resolves outside the approved Piper directory.")
+
+    if candidate.is_symlink():
+        raise InvalidVoiceModelError("Symbolic links are not permitted for Piper voice models.")
+
+    if not resolved_candidate.exists() or not resolved_candidate.is_file():
+        raise InvalidVoiceModelError("Approved Piper voice model file is not present on disk.")
+
+    return resolved_candidate
+
+
+def resolve_piper_voice_config_path(
+    voice_model: Optional[str] = None,
+    *,
+    models_dir: Optional[Path] = None,
+    allowlist: Optional[Iterable[str]] = None,
+) -> Optional[Path]:
+    """Validate and resolve the companion .onnx.json config inside the approved Piper directory."""
+    resolved_model = resolve_piper_voice_model(
+        voice_model,
+        models_dir=models_dir,
+        allowlist=allowlist,
+    )
+    resolved_base = resolved_model.parent
+    config_candidate = resolved_base / f"{resolved_model.name}.json"
+
+    try:
+        resolved_config = config_candidate.resolve(strict=False)
+    except OSError as exc:
+        raise InvalidVoiceModelError("Unable to resolve Piper voice configuration safely.") from exc
+
+    if not resolved_config.is_relative_to(resolved_base) or resolved_config.parent != resolved_base:
+        raise InvalidVoiceModelError("Voice configuration resolves outside the approved Piper directory.")
+
+    if config_candidate.is_symlink():
+        raise InvalidVoiceModelError("Symbolic links are not permitted for Piper voice configurations.")
+
+    if not resolved_config.exists():
+        return None
+    if not resolved_config.is_file():
+        raise InvalidVoiceModelError("Piper voice configuration path is not a regular file.")
+
+    return resolved_config
 
 
 class AudioAgent:
@@ -48,7 +202,8 @@ class AudioAgent:
         vad_threshold: Optional[float] = None,
         audio_output_lock: Optional[threading.Lock] = None,
     ):
-        self.voice_model = voice_model
+        resolved_voice_model = resolve_piper_voice_model(voice_model)
+        self.voice_model = f"piper/{resolved_voice_model.name}"
         self.wake_word_model_path = wake_word_model
         self.wake_word_model = wake_word_model
         self.wake_word_threshold = wake_word_threshold
@@ -227,12 +382,22 @@ class AudioAgent:
     # =========================================================================
 
     @staticmethod
-    def get_voice_model_sample_rate(voice_model: str, default_rate: int = 22050) -> int:
-        """Read native sample rate from the Piper voice model config JSON if available."""
-        json_path = f"{voice_model}.json"
-        if os.path.exists(json_path):
+    def get_voice_model_sample_rate(
+        voice_model: Optional[str],
+        default_rate: int = 22050,
+        *,
+        models_dir: Optional[Path] = None,
+        allowlist: Optional[Iterable[str]] = None,
+    ) -> int:
+        """Read native sample rate from the validated Piper voice model config JSON if available."""
+        config_path = resolve_piper_voice_config_path(
+            voice_model,
+            models_dir=models_dir,
+            allowlist=allowlist,
+        )
+        if config_path is not None:
             try:
-                with open(json_path, "r", encoding="utf-8") as f:
+                with open(config_path, "r", encoding="utf-8") as f:
                     cfg = json.load(f)
                     return int(cfg.get("audio", {}).get("sample_rate", default_rate))
             except Exception:
@@ -291,12 +456,13 @@ class AudioAgent:
             self.sound_manager.stop_thinking_sound_loop()
 
         with self.audio_output_lock:
+            resolved_model = resolve_piper_voice_model(self.voice_model)
             print(f"[AUDIO_AGENT] Piper speaking: '{clean}'", flush=True)
             piper_bin = self._find_piper_binary()
 
             try:
                 self.current_audio_process = subprocess.Popen(
-                    [piper_bin, "--model", self.voice_model, "--output-raw"],
+                    [piper_bin, "--model", str(resolved_model), "--output-raw"],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -983,18 +1149,16 @@ def synthesize_wav(
     if not clean.strip():
         return b""
 
+    resolved_model = resolve_piper_voice_model(voice_model)
+
     piper_bin = AudioAgent._find_piper_binary()
     if not os.path.exists(piper_bin) and not shutil.which(piper_bin):
         print(f"[AUDIO_AGENT ERROR] Piper binary not found at '{piper_bin}'", flush=True)
         return b""
 
-    if not os.path.exists(voice_model):
-        print(f"[AUDIO_AGENT ERROR] Voice model not found at '{voice_model}'", flush=True)
-        return b""
-
     sample_rate = AudioAgent.get_voice_model_sample_rate(voice_model, default_rate=22050)
 
-    cmd = [piper_bin, "--model", voice_model, "--output-raw"]
+    cmd = [piper_bin, "--model", str(resolved_model), "--output-raw"]
     piper_env = os.environ.copy()
     piper_env.setdefault("OPENBLAS_NUM_THREADS", "1")
     piper_env.setdefault("OMP_NUM_THREADS", "1")
