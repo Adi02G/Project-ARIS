@@ -5,13 +5,32 @@ and speech/display response pipelines.
 """
 
 import datetime
+import inspect
 import json
 import os
 import re
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 from core.state_manager import BotStates, StateManager
 from core.llm_manager import LLMManager
 from core.intent_router import Intent, IntentRouter, IntentResult, MemoryAction
+from core.tool_security import (
+    ORCHESTRATOR_TOOLS,
+    TOOL_ALIASES,
+    UNTRUSTED_SYSTEM_GUARD,
+    PromptInjectionError,
+    ToolAuthorizationError,
+    ToolSecurityError,
+    ToolValidationError,
+    canonicalize_tool_name,
+    detect_prompt_injection,
+    extract_json_action,
+    has_scope,
+    resolve_effective_scopes,
+    sanitize_untrusted_text,
+    validate_tool_arguments,
+    validate_tool_authorization,
+    wrap_untrusted_evidence,
+)
 from agents.internet_agent import InternetAgent
 from agents.vision_agent import VisionAgent
 from agents.media_agent import MediaAgent
@@ -21,19 +40,9 @@ from memory.memory_manager import MemoryManager
 from memory.privacy_guard import PrivacyViolationError
 
 
-VALID_TOOLS = {"get_time", "search_web", "capture_image"}
+VALID_TOOLS = set(ORCHESTRATOR_TOOLS)
 
-ALIASES = {
-    "google": "search_web",
-    "browser": "search_web",
-    "news": "search_web",
-    "search_news": "search_web",
-    "brave": "search_web",
-    "brave_search": "search_web",
-    "look": "capture_image",
-    "see": "capture_image",
-    "check_time": "get_time",
-}
+ALIASES = dict(TOOL_ALIASES)
 
 
 ALLOWED_MEDIA_CONTROL_WORDS = {"pause", "resume", "unpause", "continue", "stop"}
@@ -502,35 +511,57 @@ class Orchestrator:
                 print(f"[ORCHESTRATOR] Error closing memory manager: {e}", flush=True)
 
     def extract_action(self, text: str) -> dict | None:
-        """Extract JSON action object from model response text."""
-        try:
-            match = re.search(r"\{.*\}", text, re.DOTALL)
-            if match:
-                return json.loads(match.group(0))
-        except Exception:
-            pass
-        return None
+        """Extract first valid JSON action object from model response text safely."""
+        return extract_json_action(text)
 
     def execute_action(
         self,
         action_data: dict,
         record_turn_func: Optional[Callable[[str, str], None]] = None,
         original_user_text: Optional[str] = None,
+        client_scopes: Optional[Iterable[str]] = None,
+        from_llm_action: bool = False,
+        confirmed: bool = False,
     ) -> str | None:
-        """Execute a recognized tool action and return the result string."""
-        raw_action = action_data.get("action", "").lower().strip()
-        value = action_data.get("value") or action_data.get("query")
+        """Authorize, schema-validate, and execute an allowlisted tool action."""
+        if not isinstance(action_data, dict):
+            return "INVALID_ACTION"
 
+        raw_action = str(action_data.get("action") or "").lower().strip()
+        value = action_data.get("value") if action_data.get("value") is not None else action_data.get("query")
         action = ALIASES.get(raw_action, raw_action)
         print(f"[ORCHESTRATOR] Action: {raw_action} -> {action}", flush=True)
 
         if action not in VALID_TOOLS:
-            if value and isinstance(value, str) and len(value.split()) > 1:
-                return f"CHAT_FALLBACK::{value}"
+            # Never turn prompt-injected payloads into chat fallbacks
+            if original_user_text and detect_prompt_injection(original_user_text):
+                return "TOOL_UNAUTHORIZED"
+            if value and isinstance(value, str) and len(value.split()) > 1 and not detect_prompt_injection(value):
+                return f"CHAT_FALLBACK::{sanitize_untrusted_text(value, max_length=1000)}"
             for k in ("message", "answer", "response", "text", "content"):
                 v = action_data.get(k)
-                if v and isinstance(v, str) and len(v.split()) > 1:
-                    return f"CHAT_FALLBACK::{v}"
+                if v and isinstance(v, str) and len(v.split()) > 1 and not detect_prompt_injection(v):
+                    return f"CHAT_FALLBACK::{sanitize_untrusted_text(v, max_length=1000)}"
+            return "INVALID_ACTION"
+
+        effective_scopes = resolve_effective_scopes("legacy", client_scopes)
+        try:
+            validate_tool_authorization(
+                action,
+                effective_scopes,
+                original_user_text=original_user_text,
+                from_llm_action=from_llm_action,
+                confirmed=confirmed or bool(action_data.get("confirmed", False)),
+            )
+            validated_args = validate_tool_arguments(action, action_data)
+        except PromptInjectionError as exc:
+            print(f"[ORCHESTRATOR SECURITY] Prompt injection blocked for '{action}': {exc}", flush=True)
+            return "TOOL_UNAUTHORIZED"
+        except ToolAuthorizationError as exc:
+            print(f"[ORCHESTRATOR SECURITY] Authorization denied for '{action}': {exc}", flush=True)
+            return "TOOL_CONFIRMATION_REQUIRED" if "confirmation" in str(exc).lower() else "TOOL_UNAUTHORIZED"
+        except ToolValidationError as exc:
+            print(f"[ORCHESTRATOR SECURITY] Invalid arguments for '{action}': {exc}", flush=True)
             return "INVALID_ACTION"
 
         if action == "get_time":
@@ -538,8 +569,9 @@ class Orchestrator:
             return f"The current time is {now}."
 
         elif action == "search_web":
-            self.state_manager.set_state(BotStates.SEARCHING, f"Searching for: {value}...")
-            search_res = self.internet_agent.search(value)
+            query = validated_args["query"]
+            self.state_manager.set_state(BotStates.SEARCHING, f"Searching for: {query}...")
+            search_res = self.internet_agent.search(query)
             status = search_res.get("status")
 
             if status == "offline":
@@ -552,12 +584,14 @@ class Orchestrator:
             return search_res.get("summary", "")
 
         elif action == "capture_image":
+            prompt_val = validated_args.get("prompt", "Describe what you see.")
             if self.vision_agent:
                 self._handle_vision_request(
-                    text=value or "Describe what you see.",
+                    text=prompt_val,
                     img_path=None,
                     record_turn_func=record_turn_func,
                     original_user_text=original_user_text,
+                    client_scopes=effective_scopes,
                 )
                 return "VISION_AGENT_EXECUTED"
             return "IMAGE_CAPTURE_TRIGGERED"
@@ -583,12 +617,30 @@ class Orchestrator:
         client_id: Optional[str] = None,
         img_path: Optional[str] = None,
         record_turn_func: Optional[Callable[[str, str], None]] = None,
+        client_scopes: Optional[Iterable[str]] = None,
     ) -> None:
         """Handle explicit deterministic memory commands (Save, Recall, Forget, Clear)."""
         action_data = intent_result.actions_needed[0] if intent_result.actions_needed else {}
-        action = action_data.get("action", "")
+        action = str(action_data.get("action") or "").strip().lower()
+        effective_scopes = resolve_effective_scopes("legacy", client_scopes)
 
         response_text = ""
+
+        if action in ("memory_clear", "memory_save", "memory_recall", "memory_forget"):
+            try:
+                validate_tool_authorization(action, effective_scopes, original_user_text=text)
+                action_data = validate_tool_arguments(action, action_data)
+            except ToolSecurityError as exc:
+                print(f"[ORCHESTRATOR SECURITY] Memory operation '{action}' blocked: {exc}", flush=True)
+                denied_msg = (
+                    "I'm sorry, you do not have permission for that memory operation."
+                    if isinstance(exc, (ToolAuthorizationError, PromptInjectionError))
+                    else "I couldn't process that memory request safely."
+                )
+                self._speak_and_record(denied_msg, img_path)
+                if record_turn_func:
+                    record_turn_func(text, denied_msg)
+                return
 
         # --- 1. MEMORY CLEAR ---
         if action == "memory_clear":
@@ -760,17 +812,23 @@ class Orchestrator:
         if record_turn_func:
             record_turn_func(text, response_text)
 
-    def _validate_plan_execution(self, plan: Any) -> tuple[bool, Optional[str]]:
-        """Validate TaskPlan structural invariants and agent availability before execution.
-
-        Returns (True, None) if the plan is valid and all required agents/handlers are available.
-        Returns (False, reason) if the plan or required capabilities are unavailable.
-        """
+    def _validate_plan_execution(
+        self,
+        plan: Any,
+        client_scopes: Optional[Iterable[str]] = None,
+        original_user_text: Optional[str] = None,
+    ) -> tuple[bool, Optional[str]]:
+        """Validate TaskPlan structural invariants, caller scopes, step schemas, and agent availability."""
         if not plan:
             return False, "Plan is empty"
 
         if not self.plan_executor:
             return False, "PlanExecutor is not configured"
+
+        if original_user_text:
+            inj = detect_prompt_injection(original_user_text)
+            if inj:
+                return False, f"Blocked due to prompt injection detection ({inj})"
 
         # Validate DAG structure and constraints
         try:
@@ -778,11 +836,23 @@ class Orchestrator:
         except Exception as val_err:
             return False, f"Validation failed: {val_err}"
 
-        # Verify capability handlers and required agent instances are available
+        effective_scopes = resolve_effective_scopes("legacy", client_scopes)
+
+        # Verify capability handlers, caller scopes, parameter schemas, and agent availability
         registered = getattr(self.plan_executor, "registered_step_types", [])
         for step in plan.steps:
             if step.step_type not in registered:
                 return False, f"Step type '{step.step_type}' is not supported"
+
+            try:
+                validate_tool_authorization(
+                    step.step_type,
+                    effective_scopes,
+                    original_user_text=original_user_text,
+                )
+                validate_tool_arguments(step.step_type, step.parameters)
+            except ToolSecurityError as sec_err:
+                return False, f"Security policy rejected step '{step.step_type}': {sec_err}"
 
             if step.step_type == "play_media" and self.media_agent is None:
                 return False, "Media playback capability is not available"
@@ -801,24 +871,21 @@ class Orchestrator:
         text: str,
         img_path: Optional[str],
         record_turn_func: Optional[Callable[[str, str], None]],
+        client_scopes: Optional[Iterable[str]] = None,
     ) -> bool:
-        """Execute validated TaskPlan via PlanExecutor and handle speech synthesis and turn recording.
-
-        Enforces:
-        1. Pre-execution gate: missing capabilities cause zero handler calls and communicate clear error.
-        2. Fail-fast boundary: once Step 1 executes, execution is committed. Step 2 failure stops
-           the plan and speaks an error message. It NEVER falls back to IntentRouter.
-        3. User-facing speech: uses actual task results for concise feedback.
-        4. Exactly-once turn recording: records the final user-facing conversation turn.
-
-        Returns:
-            bool: True if a task plan was handled (successfully, failed-fast, or rejected at gate);
-                  False only if no plan execution could be attempted.
-        """
-        valid, rejection_reason = self._validate_plan_execution(plan)
+        """Execute validated TaskPlan via PlanExecutor and handle speech synthesis and turn recording."""
+        effective_scopes = resolve_effective_scopes("legacy", client_scopes)
+        valid, rejection_reason = self._validate_plan_execution(
+            plan,
+            client_scopes=effective_scopes,
+            original_user_text=text,
+        )
         if not valid:
             print(f"[ORCHESTRATOR] Plan pre-execution validation rejected: {rejection_reason}", flush=True)
-            error_response = "Sorry, I cannot complete that task because a required capability is unavailable."
+            if rejection_reason and ("Security policy" in rejection_reason or "prompt injection" in rejection_reason.lower()):
+                error_response = "I'm sorry, you do not have permission to execute that multi-step request."
+            else:
+                error_response = "Sorry, I cannot complete that task because a required capability is unavailable."
             self._speak_and_record(error_response, img_path)
             if record_turn_func:
                 record_turn_func(text, error_response)
@@ -828,7 +895,13 @@ class Orchestrator:
         self.state_manager.sound_manager.start_thinking_sound_loop()
 
         try:
-            exec_result = self.plan_executor.execute(plan)
+            exec_kwargs: Dict[str, Any] = {}
+            try:
+                if "client_scopes" in inspect.signature(self.plan_executor.execute).parameters:
+                    exec_kwargs["client_scopes"] = effective_scopes
+            except (TypeError, ValueError):
+                pass
+            exec_result = self.plan_executor.execute(plan, **exec_kwargs)
         except Exception as e:
             print(f"[ORCHESTRATOR] Unexpected execution engine crash: {e}", flush=True)
             from task.task_models import TaskState
@@ -889,18 +962,21 @@ class Orchestrator:
 
             if not final_response_text:
                 if search_summary:
+                    fenced_evidence = wrap_untrusted_evidence("SEARCH_EVIDENCE", search_summary)
+                    fenced_question = wrap_untrusted_evidence("USER_QUESTION", text, max_length=600)
                     summary_prompt = [
                         {
                             "role": "system",
                             "content": (
                                 "You are ARIS, a helpful voice assistant speaking directly to the user. "
+                                f"{UNTRUSTED_SYSTEM_GUARD} "
                                 "Answer the user's question using ONLY facts explicitly supported by the supplied search evidence. "
                                 "Never invent names, titles, dates, numbers, or other factual details. "
                                 "Speak in a concise, natural conversational sentence. "
                                 "Do NOT output markdown bullet points, asterisks, URLs, or JSON."
                             ),
                         },
-                        {"role": "user", "content": f"SEARCH EVIDENCE:\n{search_summary}\n\nUser Question: {text}"},
+                        {"role": "user", "content": f"{fenced_evidence}\n\n{fenced_question}"},
                     ]
                     try:
                         target_model = self.llm_manager.text_model
@@ -936,6 +1012,7 @@ class Orchestrator:
         session_id: Optional[str] = None,
         client_id: Optional[str] = None,
         client_type: Optional[str] = None,
+        client_scopes: Optional[Iterable[str]] = None,
     ):
         """Coordinate LLM reasoning, state updates, tool dispatch, and speech synthesis."""
         active_session_id = (
@@ -953,6 +1030,11 @@ class Orchestrator:
             if isinstance(client_type, str) and client_type.strip()
             else "legacy"
         )
+        effective_scopes = resolve_effective_scopes(active_client_type, client_scopes)
+        if not has_scope(effective_scopes, "chat"):
+            denied = "I'm sorry, you do not have permission to use chat."
+            self._speak_and_record(denied, None)
+            return
         if (session_id is not None or client_id is not None) and self.memory_manager:
             try:
                 if hasattr(self.memory_manager, "authorize_session"):
@@ -1022,6 +1104,7 @@ class Orchestrator:
                         text=text,
                         img_path=img_path,
                         record_turn_func=_record_completed_turn,
+                        client_scopes=effective_scopes,
                     )
                     if handled:
                         return
@@ -1047,14 +1130,24 @@ class Orchestrator:
                 client_id=active_client_id,
                 img_path=img_path,
                 record_turn_func=_record_completed_turn,
+                client_scopes=effective_scopes,
             )
             return
 
         elif intent_result.intent == Intent.SYSTEM_COMMAND:
             lower = text.lower()
             if "time" in lower:
-                now = datetime.datetime.now().strftime("%I:%M %p")
-                time_msg = f"The current time is {now}."
+                time_res = self.execute_action(
+                    {"action": "get_time"},
+                    client_scopes=effective_scopes,
+                    original_user_text=text,
+                )
+                if time_res == "TOOL_UNAUTHORIZED":
+                    time_msg = "I'm sorry, you do not have permission to access system time tools."
+                elif not time_res or time_res == "INVALID_ACTION":
+                    time_msg = "I am not sure how to do that."
+                else:
+                    time_msg = time_res
                 self._speak_and_record(time_msg, img_path)
                 _record_completed_turn(text, time_msg)
                 return
@@ -1064,6 +1157,7 @@ class Orchestrator:
                 text=text,
                 img_path=img_path,
                 record_turn_func=_record_completed_turn,
+                client_scopes=effective_scopes,
             )
             return
 
@@ -1076,23 +1170,32 @@ class Orchestrator:
             for act in intent_result.actions_needed:
                 action_name = act.get("action")
                 val = act.get("value") or act.get("query")
-                res = self.execute_action(act)
-                if res and not res.startswith("SEARCH_"):
-                    context_items.append(f"{val or action_name}: {res}")
+                res = self.execute_action(
+                    act,
+                    client_scopes=effective_scopes,
+                    original_user_text=text,
+                )
+                if res and not res.startswith(("SEARCH_", "TOOL_", "INVALID_")):
+                    safe_val = sanitize_untrusted_text(str(val or action_name), max_length=200)
+                    safe_res = sanitize_untrusted_text(str(res), max_length=2000)
+                    context_items.append(f"{safe_val}: {safe_res}")
 
             context_str = "\n".join(context_items) if context_items else "No external context available."
+            fenced_context = wrap_untrusted_evidence("LIVE_CONTEXT", context_str)
+            fenced_question = wrap_untrusted_evidence("USER_QUESTION", text, max_length=600)
 
             synthesis_prompt = [
                 {
                     "role": "system",
                     "content": (
                         "You are ARIS, an intelligent and helpful voice assistant. "
+                        f"{UNTRUSTED_SYSTEM_GUARD} "
                         "Answer ALL parts of the user's question completely using your own reasoning, calculations, "
                         "and the provided real-time context. Speak directly to the user in a short, natural conversational paragraph. "
                         "Do NOT use bullet points, asterisks, raw URLs, or JSON."
                     ),
                 },
-                {"role": "user", "content": f"Live Context:\n{context_str}\n\nUser Question: {text}"},
+                {"role": "user", "content": f"{fenced_context}\n\n{fenced_question}"},
             ]
 
             target_model = self.llm_manager.text_model
@@ -1106,8 +1209,22 @@ class Orchestrator:
         elif intent_result.intent in (Intent.WEB_SEARCH, Intent.LIVE_INFORMATION):
             # Fast-path web search without LLM action prompt delay
             query = intent_result.entity or text
-            search_result = self.execute_action({"action": "search_web", "value": query})
-            if search_result == "SEARCH_OFFLINE":
+            search_result = self.execute_action(
+                {"action": "search_web", "value": query},
+                client_scopes=effective_scopes,
+                original_user_text=text,
+            )
+            if search_result == "TOOL_UNAUTHORIZED":
+                msg = "I'm sorry, you do not have permission to search the web."
+                self._speak_and_record(msg, img_path)
+                _record_completed_turn(text, msg)
+                return
+            elif search_result == "INVALID_ACTION":
+                msg = "I couldn't process that search query safely."
+                self._speak_and_record(msg, img_path)
+                _record_completed_turn(text, msg)
+                return
+            elif search_result == "SEARCH_OFFLINE":
                 msg = "I cannot search the web because I am offline."
                 self._speak_and_record(msg, img_path)
                 _record_completed_turn(text, msg)
@@ -1138,11 +1255,14 @@ class Orchestrator:
                     _record_completed_turn(text, unverified_msg)
                     return
 
+                fenced_evidence = wrap_untrusted_evidence("SEARCH_EVIDENCE", search_result)
+                fenced_question = wrap_untrusted_evidence("USER_QUESTION", text, max_length=600)
                 summary_prompt = [
                     {
                         "role": "system",
                         "content": (
                             "You are ARIS, a helpful voice assistant speaking directly to the user. "
+                            f"{UNTRUSTED_SYSTEM_GUARD} "
                             "Answer the user's question using ONLY facts explicitly supported by the supplied search evidence. "
                             "Never invent names, titles, dates, numbers, or other factual details. "
                             "If the supplied evidence does not establish the answer, say that you cannot verify the answer. "
@@ -1153,7 +1273,7 @@ class Orchestrator:
                             "Do NOT output markdown bullet points, asterisks, URLs, or JSON."
                         ),
                     },
-                    {"role": "user", "content": f"SEARCH EVIDENCE:\n{search_result}\n\nUser Question: {text}"},
+                    {"role": "user", "content": f"{fenced_evidence}\n\n{fenced_question}"},
                 ]
                 self.state_manager.set_state(BotStates.THINKING, "Reading search results...")
                 self.state_manager.sound_manager.start_thinking_sound_loop()
@@ -1171,10 +1291,17 @@ class Orchestrator:
                 entity=intent_result.entity,
                 img_path=img_path,
                 record_turn_func=_record_completed_turn,
+                client_scopes=effective_scopes,
             )
             return
 
         # 3. Standard Local LLM Reasoning & Streaming Path (General query, Vision with image, or Fallback)
+
+        if img_path and not has_scope(effective_scopes, "vision"):
+            denied_msg = "I'm sorry, you do not have permission to use vision analysis."
+            self._speak_and_record(denied_msg, None)
+            _record_completed_turn(text, denied_msg)
+            return
 
         target_model = self.llm_manager.vision_model if img_path else self.llm_manager.text_model
         self.state_manager.set_state(BotStates.THINKING, "ARIS thinking...", cam_path=img_path)
@@ -1182,7 +1309,8 @@ class Orchestrator:
 
         messages = []
         if img_path:
-            messages = [{"role": "user", "content": text, "images": [img_path]}]
+            safe_img_prompt = sanitize_untrusted_text(text, max_length=500) or "Describe what you see."
+            messages = [{"role": "user", "content": safe_img_prompt, "images": [img_path]}]
         else:
             history_context = ""
             if self.memory_manager:
@@ -1197,14 +1325,21 @@ class Orchestrator:
                     print(f"[ORCHESTRATOR] Failed to retrieve conversation context: {e}", flush=True)
                     history_context = ""
 
+            safe_history = (
+                wrap_untrusted_evidence("HISTORY_CONTEXT", history_context, max_length=6000)
+                if history_context
+                else ""
+            )
+
             if intent_result.intent == Intent.GENERAL_LOCAL_QUERY:
                 local_prompt = (
                     "You are ARIS, an offline-first multimodal AI assistant. Personality: Helpful, intelligent, concise, responsive. "
                     "Style: Clear and direct. Short sentences. Friendly and proactive. "
+                    f"{UNTRUSTED_SYSTEM_GUARD} "
                     "Answer the user's question directly in natural conversational language. Do NOT output JSON or action tools."
                 )
-                if history_context:
-                    system_content = f"{local_prompt}\n\n{history_context}"
+                if safe_history:
+                    system_content = f"{local_prompt}\n\n{safe_history}"
                 else:
                     system_content = local_prompt
                 messages = [
@@ -1212,10 +1347,11 @@ class Orchestrator:
                     {"role": "user", "content": text},
                 ]
             else:
-                if history_context:
-                    system_content = f"{self.system_prompt}\n\n{history_context}"
+                guarded_system = f"{self.system_prompt}\n\n{UNTRUSTED_SYSTEM_GUARD}"
+                if safe_history:
+                    system_content = f"{guarded_system}\n\n{safe_history}"
                 else:
-                    system_content = self.system_prompt
+                    system_content = guarded_system
                 messages = [
                     {"role": "system", "content": system_content},
                     {"role": "user", "content": text},
@@ -1270,6 +1406,8 @@ class Orchestrator:
                         action_data,
                         record_turn_func=_record_completed_turn,
                         original_user_text=text,
+                        client_scopes=effective_scopes,
+                        from_llm_action=True,
                     )
 
                     if tool_result and tool_result.startswith("CHAT_FALLBACK::"):
@@ -1279,6 +1417,18 @@ class Orchestrator:
                         return
 
                     if tool_result == "VISION_AGENT_EXECUTED":
+                        return
+
+                    if tool_result == "TOOL_UNAUTHORIZED":
+                        msg = "I'm sorry, you do not have permission to perform that action."
+                        self._speak_and_record(msg, img_path)
+                        _record_completed_turn(text, msg)
+                        return
+
+                    if tool_result == "TOOL_CONFIRMATION_REQUIRED":
+                        msg = "That camera action requires a direct visual request from you."
+                        self._speak_and_record(msg, img_path)
+                        _record_completed_turn(text, msg)
                         return
 
                     if tool_result == "IMAGE_CAPTURE_TRIGGERED":
@@ -1292,6 +1442,7 @@ class Orchestrator:
                                     session_id=active_session_id,
                                     client_id=active_client_id,
                                     client_type=active_client_type,
+                                    client_scopes=effective_scopes,
                                 )
                                 return
 
@@ -1316,17 +1467,20 @@ class Orchestrator:
                         _record_completed_turn(text, msg)
 
                     elif tool_result:
+                        fenced_evidence = wrap_untrusted_evidence("TOOL_RESULT", tool_result)
+                        fenced_question = wrap_untrusted_evidence("USER_QUESTION", text, max_length=600)
                         summary_prompt = [
                             {
                                 "role": "system",
                                 "content": (
                                     "You are ARIS, a helpful voice assistant speaking directly to the user. "
+                                    f"{UNTRUSTED_SYSTEM_GUARD} "
                                     "Using the provided tool result, answer the user's question directly in a concise, "
                                     "conversational sentence for speech. "
                                     "Do NOT output markdown bullet points, asterisks, URLs, or JSON."
                                 ),
                             },
-                            {"role": "user", "content": f"RESULT: {tool_result}\nUser Question: {text}"},
+                            {"role": "user", "content": f"{fenced_evidence}\n\n{fenced_question}"},
                         ]
                         self.state_manager.set_state(BotStates.THINKING, "Reading...")
                         self.state_manager.sound_manager.start_thinking_sound_loop()
@@ -1335,6 +1489,10 @@ class Orchestrator:
                         self.state_manager.sound_manager.stop_thinking_sound_loop()
                         self._speak_and_record(final_text, img_path)
                         _record_completed_turn(text, final_text)
+                else:
+                    refusal_msg = "I am not sure how to process that safely."
+                    self._speak_and_record(refusal_msg, img_path)
+                    _record_completed_turn(text, refusal_msg)
             else:
                 if self.stream_text_callback:
                     self.stream_text_callback("", newline=True)
@@ -1356,8 +1514,24 @@ class Orchestrator:
         img_path: Optional[str] = None,
         record_turn_func: Optional[Callable[[str, str], None]] = None,
         original_user_text: Optional[str] = None,
+        client_scopes: Optional[Iterable[str]] = None,
     ):
-        """Process visual query via VisionAgent with natural language speech response."""
+        """Process visual query via VisionAgent with server-side authorization and safe prompts."""
+        effective_scopes = resolve_effective_scopes("legacy", client_scopes)
+        if not has_scope(effective_scopes, "vision"):
+            denied_msg = "I'm sorry, you do not have permission to use vision or camera features."
+            self._speak_and_record(denied_msg, None)
+            if record_turn_func:
+                record_turn_func(original_user_text or text, denied_msg)
+            return
+
+        if detect_prompt_injection(original_user_text or text):
+            denied_msg = "I'm sorry, I cannot process that camera request due to invalid control instructions."
+            self._speak_and_record(denied_msg, None)
+            if record_turn_func:
+                record_turn_func(original_user_text or text, denied_msg)
+            return
+
         self.state_manager.set_state(BotStates.THINKING, "ARIS looking...", cam_path=img_path)
         self.state_manager.sound_manager.start_thinking_sound_loop()
 
@@ -1371,6 +1545,7 @@ class Orchestrator:
                         img_path=new_img,
                         record_turn_func=record_turn_func,
                         original_user_text=original_user_text or text,
+                        client_scopes=effective_scopes,
                     )
                     return
             unconfigured_msg = "My vision system is not currently configured."
@@ -1380,11 +1555,12 @@ class Orchestrator:
             return
 
         # Execute vision reasoning
+        clean_vision_prompt = sanitize_untrusted_text(text, max_length=300) or "Describe what you see."
         if img_path:
-            result_text = self.vision_agent.analyze_image(image_path=img_path, prompt=text)
+            result_text = self.vision_agent.analyze_image(image_path=img_path, prompt=clean_vision_prompt)
             final_img = img_path
         else:
-            result_text = self.vision_agent.capture_and_analyze(prompt=text)
+            result_text = self.vision_agent.capture_and_analyze(prompt=clean_vision_prompt)
             final_img = getattr(self.vision_agent, "last_captured_path", None) or getattr(
                 getattr(self.vision_agent, "camera", None), "last_captured_path", None
             )
@@ -1418,8 +1594,24 @@ class Orchestrator:
         entity: Optional[str] = None,
         img_path: Optional[str] = None,
         record_turn_func: Optional[Callable[[str, str], None]] = None,
+        client_scopes: Optional[Iterable[str]] = None,
     ):
         """Process media playback request or control command via MediaAgent."""
+        effective_scopes = resolve_effective_scopes("legacy", client_scopes)
+        if not has_scope(effective_scopes, "tools:media"):
+            denied_msg = "I'm sorry, you do not have permission to control media playback."
+            self._speak_and_record(denied_msg, None)
+            if record_turn_func:
+                record_turn_func(text, denied_msg)
+            return
+
+        if detect_prompt_injection(text):
+            denied_msg = "I'm sorry, I cannot process that media command safely."
+            self._speak_and_record(denied_msg, None)
+            if record_turn_func:
+                record_turn_func(text, denied_msg)
+            return
+
         if not self.media_agent:
             norm = text.lower().strip()
             norm_clean = norm.rstrip(".!?,;:")

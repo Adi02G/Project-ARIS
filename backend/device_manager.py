@@ -65,6 +65,18 @@ class DeviceRecord:
             "last_audio_event_at": self.last_audio_event_at,
         }
 
+    def to_sanitized_dict(self) -> Dict[str, Any]:
+        """Return minimal non-sensitive operational summary without internal timing telemetry."""
+        return {
+            "device_id": self.device_id,
+            "device_type": self.device_type,
+            "connected": self.connected,
+            "reconnect_count": self.reconnect_count,
+            "rssi": self.rssi,
+            "battery_pct": self.battery_pct,
+            "firmware_version": self.firmware_version,
+        }
+
 
 class DeviceManager:
     """Manages ESP32-S3 registration, heartbeats, expressions, and future audio hooks."""
@@ -306,5 +318,20 @@ class DeviceManager:
         return {
             "connected_count": connected_count,
             "total_known": len(devices),
+            "devices": devices,
+        }
+
+    def get_sanitized_status(self, allowed_device_id: Optional[str] = None) -> Dict[str, Any]:
+        """Return minimal, optionally device-scoped operational telemetry for authorized clients."""
+        with self._lock:
+            records = [
+                rec
+                for did, rec in self._devices.items()
+                if allowed_device_id is None or did == allowed_device_id
+            ]
+            devices = [rec.to_sanitized_dict() for rec in records]
+        connected_count = sum(1 for d in devices if d["connected"])
+        return {
+            "connected_count": connected_count,
             "devices": devices,
         }

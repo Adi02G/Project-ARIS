@@ -145,6 +145,7 @@ async def chat(
                     session_id=resolved_session_id,
                     client_id=client.client_id,
                     client_type=client.client_type,
+                    client_scopes=client.scopes,
                 )
                 return accumulator.get_reply()
             finally:

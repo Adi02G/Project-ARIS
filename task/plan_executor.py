@@ -16,8 +16,9 @@ from dataclasses import dataclass, field
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from core.tool_security import ToolSecurityError, validate_tool_arguments, validate_tool_authorization
 from task.mock_handlers import get_default_mock_handlers
 from task.task_models import (
     PlanValidationError,
@@ -154,6 +155,7 @@ class PlanExecutor:
         plan: TaskPlan,
         is_interrupted_func: Optional[Callable[[], bool]] = None,
         step_timeout: Optional[float] = None,
+        client_scopes: Optional[Iterable[str]] = None,
     ) -> ExecutionResult:
         """Execute a TaskPlan deterministically and sequentially.
 
@@ -218,6 +220,29 @@ class PlanExecutor:
                 error=error_msg,
                 context=context,
             )
+
+        # 2.5 Server-side Tool Authorization & Schema Validation when scopes provided
+        if client_scopes is not None:
+            for step in plan.steps:
+                try:
+                    validate_tool_authorization(step.step_type, client_scopes)
+                    validate_tool_arguments(step.step_type, step.parameters)
+                except ToolSecurityError as sec_err:
+                    error_msg = f"Authorization/validation failed for step {step.step_id} ('{step.step_type}'): {sec_err}"
+                    logger.warning(error_msg)
+                    plan.error = error_msg
+                    try:
+                        plan.transition_to(TaskState.RUNNING)
+                        plan.transition_to(TaskState.FAILED)
+                    except Exception:
+                        plan.state = TaskState.FAILED
+                    return ExecutionResult(
+                        success=False,
+                        task_id=plan.task_id,
+                        state=TaskState.FAILED,
+                        error=error_msg,
+                        context=context,
+                    )
 
         # 3. Transition TaskPlan to RUNNING
         plan.transition_to(TaskState.RUNNING)

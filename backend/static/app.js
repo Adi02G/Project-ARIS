@@ -30,6 +30,41 @@
   const sessionId = getOrCreateBrowserSessionId();
   let activeAudioObjectUrl = null;
   let promptedForKey = false;
+  let csrfToken = "";
+
+  function readCookie(name) {
+    const prefix = `${name}=`;
+    const parts = (document.cookie || "").split(";");
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      }
+    }
+    return "";
+  }
+
+  async function ensureCsrfToken(forceRefresh = false) {
+    if (!forceRefresh) {
+      const existing = csrfToken || readCookie("aris_csrf_token");
+      if (existing) {
+        csrfToken = existing;
+        return csrfToken;
+      }
+    }
+    try {
+      const res = await fetch("/api/auth/csrf", { method: "GET", credentials: "same-origin" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.csrf_token) {
+          csrfToken = data.csrf_token;
+        }
+      }
+    } catch (_) {
+      /* handled cleanly when subsequent auth request retries */
+    }
+    return csrfToken;
+  }
 
   function buildAuthHeaders(extra = {}) {
     const headers = { ...extra };
@@ -40,6 +75,10 @@
     const clientToken = window.sessionStorage.getItem(CLIENT_TOKEN_STORAGE_KEY);
     if (clientToken && clientToken.trim()) {
       headers["X-ARIS-Client-Token"] = clientToken.trim();
+    }
+    const activeCsrf = csrfToken || readCookie("aris_csrf_token");
+    if (activeCsrf) {
+      headers["X-ARIS-CSRF-Token"] = activeCsrf;
     }
     return headers;
   }
@@ -308,13 +347,24 @@
     setBackendPill("warn", "Backend: Connecting…");
     let ticketData = null;
     try {
+      await ensureCsrfToken();
       let res = await fetch("/api/auth/ws-ticket", {
         method: "POST",
+        credentials: "same-origin",
         headers: buildAuthHeaders(),
       });
+      if (res.status === 403) {
+        await ensureCsrfToken(true);
+        res = await fetch("/api/auth/ws-ticket", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: buildAuthHeaders(),
+        });
+      }
       if (res.status === 401 && promptForApiKeyOnce()) {
         res = await fetch("/api/auth/ws-ticket", {
           method: "POST",
+          credentials: "same-origin",
           headers: buildAuthHeaders(),
         });
       }

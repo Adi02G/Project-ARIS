@@ -12,11 +12,12 @@ import argparse
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
+import math
 from pathlib import Path
 import secrets
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
 
 from fastapi import (
     FastAPI,
@@ -58,11 +59,15 @@ from backend.config import BackendConfig, configure_logging, validate_network_bi
 from backend.connection_manager import ConnectionManager, DuplicateConnectionError
 from backend.device_manager import DeviceManager, TelemetryValidationError
 from backend.expression_manager import ExpressionManager, SystemState
+from backend.rate_limiter import SlidingWindowRateLimiter, extract_client_ip
 from backend.security import (
     WEB_DEFAULT_SCOPES,
     WebSocketTicketStore,
     authorize_device_connection,
+    build_allowed_origin_set,
     build_auth_registries,
+    extract_origin_from_referer,
+    is_allowed_origin,
     match_secret,
     validate_device_id_format,
 )
@@ -126,6 +131,14 @@ class MediaControlRequest(BaseModel):
     action: str = Field(..., min_length=1, max_length=16)
     query: Optional[str] = Field(default=None, max_length=500)
 
+    @field_validator("action")
+    @classmethod
+    def _validate_action(cls, value: str) -> str:
+        clean = (value or "").strip().lower()
+        if clean not in ("play", "pause", "resume", "stop"):
+            raise ValueError("Action must be one of: play, pause, resume, stop.")
+        return clean
+
 
 class SessionHistoryResponse(BaseModel):
     """Response payload for authenticated session conversation history."""
@@ -162,7 +175,9 @@ def create_app(
     )
     auth_enabled = len(client_registry) > 0 or len(device_registry) > 0
     allowed_device_ids = tuple(cfg.allowed_device_ids)
+    allowed_origin_set = build_allowed_origin_set(cfg.allowed_origins, port=cfg.port)
     ticket_store = WebSocketTicketStore(ticket_ttl_seconds=cfg.ws_ticket_ttl_seconds)
+    rate_limiter = SlidingWindowRateLimiter()
 
     runtime_cfg = load_aris_runtime_config(cfg.aris_config_path)
     voice_model = str(runtime_cfg.get("voice_model") or "piper/en_GB-semaine-medium.onnx")
@@ -230,10 +245,16 @@ def create_app(
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=cfg.allowed_origins,
+        allow_origins=list(allowed_origin_set),
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-ARIS-API-Key", "X-ARIS-Device-Token", "X-ARIS-Client-Token"],
+        allow_headers=[
+            "Content-Type",
+            "X-ARIS-API-Key",
+            "X-ARIS-Device-Token",
+            "X-ARIS-Client-Token",
+            "X-ARIS-CSRF-Token",
+        ],
     )
 
     if STATIC_DIR.is_dir():
@@ -248,6 +269,7 @@ def create_app(
     app.state.audio_service = aud_svc
     app.state.auth_enabled = auth_enabled
     app.state.ticket_store = ticket_store
+    app.state.rate_limiter = rate_limiter
 
     def _authenticate_http_request(request: Request) -> Optional[ClientIdentity]:
         """Resolve server-verified ClientIdentity from credentials or loopback principal token."""
@@ -285,25 +307,176 @@ def create_app(
             content={"error": {"code": exc.code, "message": exc.message}},
         )
 
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, _exc: Exception):
+        logger.exception("Unhandled error during %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error."},
+        )
+
+    def _rate_limit_response(detail: str, retry_after: float) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content={"detail": detail},
+            headers={"Retry-After": str(max(1, int(math.ceil(retry_after))))},
+        )
+
     @app.middleware("http")
     async def auth_and_request_logging(request: Request, call_next):
         path = request.url.path
-        is_public = path in ("/", "/api/health") or path.startswith("/static/")
+        method = request.method.upper()
+        client_ip = extract_client_ip(request)
+        is_state_changing = method in ("POST", "PUT", "PATCH", "DELETE")
+
+        if is_state_changing:
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                logger.warning("Blocked cross-site %s %s request (Sec-Fetch-Site).", method, path)
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": "Cross-site state-changing request rejected."},
+                )
+
+            origin_hdr = request.headers.get("origin")
+            if origin_hdr is not None and not is_allowed_origin(origin_hdr, allowed_origin_set):
+                logger.warning("Blocked disallowed Origin on %s %s.", method, path)
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": "Origin not allowed for state-changing request."},
+                )
+
+            cookie_client_tok = request.cookies.get("aris_client_token")
+            if cookie_client_tok is not None:
+                if origin_hdr is None:
+                    referer_hdr = request.headers.get("referer")
+                    if referer_hdr is not None:
+                        ref_origin = extract_origin_from_referer(referer_hdr)
+                        if not is_allowed_origin(ref_origin, allowed_origin_set):
+                            logger.warning("Blocked disallowed Referer on cookie-authenticated %s %s.", method, path)
+                            return JSONResponse(
+                                status_code=status.HTTP_403_FORBIDDEN,
+                                content={"detail": "Referer not allowed for state-changing request."},
+                            )
+
+                header_api_or_dev = False
+                if auth_enabled:
+                    dev_tok = request.headers.get("X-ARIS-Device-Token", "")
+                    api_hdr = request.headers.get("X-ARIS-API-Key", "")
+                    header_api_or_dev = bool(
+                        match_secret(dev_tok, device_registry)
+                        or match_secret(api_hdr, device_registry)
+                        or match_secret(api_hdr, client_registry)
+                    )
+
+                if not header_api_or_dev:
+                    hdr_client_tok = request.headers.get("X-ARIS-Client-Token")
+                    client_tok_ok = bool(
+                        hdr_client_tok
+                        and secrets.compare_digest(hdr_client_tok.strip(), cookie_client_tok.strip())
+                    )
+                    csrf_ok = ticket_store.verify_csrf_token(
+                        request.cookies.get("aris_csrf_token"),
+                        request.headers.get("X-ARIS-CSRF-Token"),
+                    )
+                    if not (client_tok_ok or csrf_ok):
+                        logger.warning("Blocked cookie-authenticated %s %s missing anti-CSRF token.", method, path)
+                        return JSONResponse(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            content={"detail": "CSRF validation failed for cookie-authenticated request."},
+                        )
+
+        is_public = path in ("/", "/api/health", "/api/auth/csrf") or path.startswith("/static/")
+        resolved: Optional[ClientIdentity] = None
         if not is_public:
+            if auth_enabled:
+                auth_blocked, auth_retry = rate_limiter.is_limited(
+                    f"auth_fail:ip:{client_ip}",
+                    limit=cfg.auth_rate_limit_attempts,
+                    window_seconds=cfg.auth_rate_limit_window_seconds,
+                )
+                if auth_blocked:
+                    logger.warning("Throttled brute-force auth attempts: ip=%s path=%s", client_ip, path)
+                    return _rate_limit_response(
+                        "Too many failed authentication attempts. Please try again later.",
+                        auth_retry,
+                    )
+
             resolved = _authenticate_http_request(request)
             if resolved is not None:
                 request.state.client = resolved
             elif auth_enabled:
-                logger.warning("Unauthorized HTTP request: %s %s", request.method, path)
+                rate_limiter.record_event(
+                    f"auth_fail:ip:{client_ip}",
+                    window_seconds=cfg.auth_rate_limit_window_seconds,
+                )
+                blocked_now, auth_retry = rate_limiter.is_limited(
+                    f"auth_fail:ip:{client_ip}",
+                    limit=cfg.auth_rate_limit_attempts,
+                    window_seconds=cfg.auth_rate_limit_window_seconds,
+                )
+                logger.warning("Unauthorized HTTP request: %s %s ip=%s", method, path, client_ip)
+                if blocked_now:
+                    return _rate_limit_response(
+                        "Too many failed authentication attempts. Please try again later.",
+                        auth_retry,
+                    )
                 return JSONResponse(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     content={"detail": "Invalid or missing API key."},
                 )
 
+        if path.startswith("/api/auth/"):
+            auth_rl_key = (
+                f"auth_ep:client:{resolved.client_id}"
+                if resolved is not None
+                else f"auth_ep:ip:{client_ip}"
+            )
+            allowed_auth, retry_after = rate_limiter.check_and_record(
+                auth_rl_key,
+                limit=cfg.auth_rate_limit_attempts,
+                window_seconds=cfg.auth_rate_limit_window_seconds,
+            )
+            if not allowed_auth:
+                logger.warning("Auth endpoint rate limit exceeded: key=%s path=%s", auth_rl_key, path)
+                return _rate_limit_response(
+                    "Authentication rate limit exceeded. Please slow down.",
+                    retry_after,
+                )
+        elif not is_public:
+            http_rl_key = (
+                f"http:client:{resolved.client_id}"
+                if resolved is not None
+                else f"http:ip:{client_ip}"
+            )
+            allowed_http, retry_after = rate_limiter.check_and_record(
+                http_rl_key,
+                limit=cfg.http_rate_limit_requests,
+                window_seconds=cfg.http_rate_limit_window_seconds,
+            )
+            if not allowed_http:
+                logger.warning("HTTP rate limit exceeded: key=%s path=%s", http_rl_key, path)
+                return _rate_limit_response(
+                    "Rate limit exceeded. Please slow down.",
+                    retry_after,
+                )
+
         start = time.perf_counter()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception("Unhandled exception while serving %s %s", method, path)
+            return JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={"detail": "Internal server error."},
+            )
         minted = getattr(request.state, "minted_client_token", None)
-        if minted and not request.cookies.get("aris_client_token"):
+        should_set_cookie = (
+            minted
+            and not request.cookies.get("aris_client_token")
+            and (path == "/api/auth/ws-ticket" or request.headers.get("origin") is not None)
+        )
+        if should_set_cookie:
             response.set_cookie(
                 key="aris_client_token",
                 value=minted,
@@ -312,8 +485,98 @@ def create_app(
                 path="/",
             )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
-        logger.info("HTTP %s %s -> %d (%.1fms)", request.method, path, response.status_code, elapsed_ms)
+        logger.info("HTTP %s %s -> %d (%.1fms)", method, path, response.status_code, elapsed_ms)
         return response
+
+    class _MaxBodySizeMiddleware:
+        """Pure ASGI middleware bounding non-multipart HTTP request bodies without consuming FastAPI state."""
+
+        def __init__(self, asgi_app, max_bytes: int) -> None:
+            self.asgi_app = asgi_app
+            self.max_bytes = max_bytes
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope.get("type") != "http" or scope.get("method", "").upper() not in ("POST", "PUT", "PATCH", "DELETE"):
+                await self.asgi_app(scope, receive, send)
+                return
+
+            headers = {k.lower(): v for k, v in scope.get("headers", ())}
+            ctype = headers.get(b"content-type", b"").decode("latin-1").lower()
+            if "multipart/form-data" in ctype:
+                await self.asgi_app(scope, receive, send)
+                return
+
+            req_path = scope.get("path", "")
+            req_method = scope.get("method", "").upper()
+
+            if b"content-length" in headers:
+                raw_cl = headers[b"content-length"].decode("latin-1").strip()
+                try:
+                    parsed_cl = int(raw_cl)
+                except ValueError:
+                    parsed_cl = -1
+                if parsed_cl < 0:
+                    resp = JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={"detail": "Invalid Content-Length header."},
+                    )
+                    await resp(scope, receive, send)
+                    return
+                if parsed_cl > self.max_bytes:
+                    logger.warning(
+                        "Rejected oversized HTTP body: %s %s content_length=%d limit=%d",
+                        req_method,
+                        req_path,
+                        parsed_cl,
+                        self.max_bytes,
+                    )
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": f"Request body exceeds maximum allowed size of {self.max_bytes} bytes."},
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+            chunks: list[bytes] = []
+            total = 0
+            more_body = True
+            while more_body:
+                msg = await receive()
+                if msg.get("type") == "http.disconnect":
+                    return
+                if msg.get("type") != "http.request":
+                    continue
+                body_part = msg.get("body", b"")
+                total += len(body_part)
+                if total > self.max_bytes:
+                    logger.warning(
+                        "Rejected oversized streamed HTTP body: %s %s limit=%d",
+                        req_method,
+                        req_path,
+                        self.max_bytes,
+                    )
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": f"Request body exceeds maximum allowed size of {self.max_bytes} bytes."},
+                    )
+                    await resp(scope, receive, send)
+                    return
+                chunks.append(body_part)
+                more_body = bool(msg.get("more_body", False))
+
+            full_body = b"".join(chunks)
+            sent_body = False
+
+            async def _replay_receive():
+                nonlocal sent_body
+                if not sent_body:
+                    sent_body = True
+                    return {"type": "http.request", "body": full_body, "more_body": False}
+                return await receive()
+
+            await self.asgi_app(scope, _replay_receive, send)
+
+    app.add_middleware(_MaxBodySizeMiddleware, max_bytes=cfg.max_json_body_bytes)
 
     async def _synthesize_audio_url(
         text: str,
@@ -335,13 +598,57 @@ def create_app(
             logger.warning("TTS synthesis skipped after error: %s", exc)
         return None
 
-    async def _broadcast_media_update() -> None:
-        await conn_mgr.broadcast_web(
+    async def _send_media_update(target_client_id: Optional[str]) -> None:
+        """Deliver private media_update strictly to the owning Web client."""
+        if not target_client_id:
+            return
+        await conn_mgr.send_to_web(
+            target_client_id,
             {
                 "type": "media_update",
-                **aris_bridge.get_media_status(),
-            }
+                **aris_bridge.get_media_status(client_id=target_client_id),
+            },
         )
+
+    def _build_device_status_payload(
+        scopes: FrozenSet[str],
+        *,
+        event_device_id: Optional[str] = None,
+        connected_flag: Optional[bool] = None,
+        reconnect_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Build scope-minimized device_status event without internal timing telemetry."""
+        can_read_devices = "sensors:read" in scopes or "*" in scopes
+        sanitized = dev_mgr.get_sanitized_status()
+        payload: Dict[str, Any] = {
+            "type": "device_status",
+            "connected": connected_flag if connected_flag is not None else (sanitized["connected_count"] > 0),
+            "connected_count": sanitized["connected_count"],
+            "devices": sanitized["devices"] if can_read_devices else [],
+        }
+        if can_read_devices:
+            if event_device_id is not None:
+                payload["device_id"] = event_device_id
+            if reconnect_count is not None:
+                payload["reconnect_count"] = reconnect_count
+        return payload
+
+    async def _broadcast_device_status_scoped(
+        *,
+        event_device_id: str,
+        connected_flag: bool,
+        reconnect_count: Optional[int] = None,
+    ) -> None:
+        """Deliver scoped device_status updates per web client without leaking restricted details."""
+        clients = await conn_mgr.get_web_client_scopes()
+        for cid, scopes in clients:
+            payload = _build_device_status_payload(
+                scopes,
+                event_device_id=event_device_id,
+                connected_flag=connected_flag,
+                reconnect_count=reconnect_count,
+            )
+            await conn_mgr.send_to_web(cid, payload)
 
     async def _deliver_turn_outputs(
         response_event: Dict[str, Any],
@@ -373,15 +680,17 @@ def create_app(
         img_path: Optional[str] = None,
         target_web_client_id: Optional[str] = None,
         target_device_id: Optional[str] = None,
+        client_scopes: Optional[FrozenSet[str]] = None,
     ):
         logger.info("Incoming chat message: source=%s length=%d has_image=%s", source, len(message), bool(img_path))
-        before_media = aris_bridge.get_media_status()
+        before_media = aris_bridge.get_media_status(client_id=client_id)
         result = await aris_bridge.process_message(
             message=message,
             source=source,
             session_id=session_id,
             client_id=client_id,
             img_path=img_path,
+            client_scopes=client_scopes,
         )
         audio_url = await _synthesize_audio_url(
             result.response,
@@ -411,9 +720,9 @@ def create_app(
             target_web_client_id=target_web_client_id,
             target_device_id=target_device_id,
         )
-        after_media = aris_bridge.get_media_status()
+        after_media = aris_bridge.get_media_status(client_id=client_id)
         if after_media != before_media or after_media.get("state") in ("PLAYING", "PAUSED"):
-            await _broadcast_media_update()
+            await _send_media_update(client_id)
         return result, audio_url
 
     # -----------------------------------------------------------------------
@@ -440,15 +749,29 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if isinstance(exc, BridgeTimeoutError):
             raise HTTPException(status_code=504, detail=str(exc)) from exc
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.error("Bridge processing failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Internal ARIS processing error.") from exc
 
-    def _resolve_request_context(request: Request, clean_source: str) -> tuple[ClientIdentity, Optional[str]]:
+    def _require_scope(identity: ClientIdentity, scope: str) -> None:
+        if scope not in identity.scopes and "*" not in identity.scopes:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Client '{identity.client_id}' lacks required scope '{scope}'.",
+            )
+
+    def _resolve_request_context(
+        request: Request,
+        clean_source: str,
+        required_scope: Optional[str] = None,
+    ) -> tuple[ClientIdentity, Optional[str]]:
         identity = _require_http_identity(request, allow_mint_loopback=True)
         if clean_source == "esp32" and identity.client_type not in ("esp32_s3", "device"):
             raise HTTPException(
                 status_code=403,
                 detail="Authenticated ESP32 device credentials are required for source='esp32'.",
             )
+        if required_scope:
+            _require_scope(identity, required_scope)
         target_device = identity.client_id if identity.client_type in ("esp32_s3", "device") else None
         return identity, target_device
 
@@ -465,6 +788,23 @@ def create_app(
             "auth_required": auth_enabled,
             "timestamp": time.time(),
         }
+
+    @app.get("/api/auth/csrf")
+    async def api_issue_csrf_token(request: Request, response: Response) -> Dict[str, Any]:
+        """Issue a double-submit CSRF token for browser Web UI requests."""
+        existing = request.cookies.get("aris_csrf_token")
+        if existing and ticket_store.verify_csrf_token(existing, existing):
+            csrf_token = existing
+        else:
+            csrf_token = ticket_store.issue_csrf_token()
+            response.set_cookie(
+                key="aris_csrf_token",
+                value=csrf_token,
+                httponly=False,
+                samesite="lax",
+                path="/",
+            )
+        return {"csrf_token": csrf_token}
 
     @app.post("/api/auth/ws-ticket")
     async def api_issue_ws_ticket(request: Request) -> Dict[str, Any]:
@@ -526,42 +866,72 @@ def create_app(
         }
 
     @app.get("/api/status")
-    async def api_status() -> Dict[str, Any]:
-        """Return backend, ARIS agent, Web UI client, ESP32 device, and interaction state."""
+    async def api_status(request: Request) -> Dict[str, Any]:
+        """Return caller-scoped backend, ARIS agent, device, and media status without cross-client leaks."""
+        identity = _require_http_identity(request, allow_mint_loopback=True)
+        if (
+            "chat" not in identity.scopes
+            and "sensors:read" not in identity.scopes
+            and "*" not in identity.scopes
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Client '{identity.client_id}' lacks required scope for status inspection.",
+            )
+
         web_ids = await conn_mgr.get_web_client_ids()
-        device_status = dev_mgr.get_status()
+        if "sensors:read" in identity.scopes or "*" in identity.scopes:
+            device_status = dev_mgr.get_sanitized_status()
+        elif identity.client_type in ("esp32_s3", "device"):
+            device_status = dev_mgr.get_sanitized_status(allowed_device_id=identity.client_id)
+        else:
+            raw_dev = dev_mgr.get_sanitized_status()
+            device_status = {
+                "connected_count": raw_dev["connected_count"],
+                "devices": [],
+            }
+
         snap = expr_mgr.get_snapshot()
         return {
             "backend_status": "running",
             "version": __version__,
             "aris_agent": {
-                **aris_bridge.get_agent_status(),
+                **aris_bridge.get_agent_status(client_id=identity.client_id),
                 "audio_ready": aud_svc.ready,
             },
             "web_clients": {
                 "connected_count": len(web_ids),
-                "client_ids": web_ids,
             },
             "esp32_devices": device_status,
             "interaction_state": snap.to_dict(),
-            "media": aris_bridge.get_media_status(),
+            "media": aris_bridge.get_media_status(client_id=identity.client_id),
         }
 
     @app.get("/api/media/status")
-    async def api_media_status() -> Dict[str, Any]:
-        """Return current music playback status and active track metadata."""
-        return aris_bridge.get_media_status()
+    async def api_media_status(request: Request) -> Dict[str, Any]:
+        """Return caller-scoped music playback status and active track metadata."""
+        identity = _require_http_identity(request, allow_mint_loopback=True)
+        _require_scope(identity, "tools:media")
+        return aris_bridge.get_media_status(client_id=identity.client_id)
 
     @app.post("/api/media/control")
-    async def api_media_control(req: MediaControlRequest) -> Dict[str, Any]:
-        """Execute a music play, pause, resume, or stop command and sync Web UI clients."""
+    async def api_media_control(req: MediaControlRequest, request: Request) -> Dict[str, Any]:
+        """Execute an owner-verified music play, pause, resume, or stop command."""
+        identity = _require_http_identity(request, allow_mint_loopback=True)
+        _require_scope(identity, "tools:media")
         try:
-            res = await aris_bridge.control_media(action=req.action, query=req.query)
+            res = await aris_bridge.control_media(
+                action=req.action,
+                query=req.query,
+                client_id=identity.client_id,
+            )
+        except BridgeForbiddenError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except BridgeUnavailableError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except BridgeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await _broadcast_media_update()
+        await _send_media_update(identity.client_id)
         return res
 
     @app.post("/api/vision/analyze", response_model=APIChatResponse)
@@ -577,7 +947,7 @@ def create_app(
         """Analyze an uploaded PNG/JPEG/WebP image with Moondream."""
         clean_prompt = (prompt or "").strip() or "Describe what you see in detail."
         clean_source = (source or "web").strip().lower() or "web"
-        identity, target_device = _resolve_request_context(request, clean_source)
+        identity, target_device = _resolve_request_context(request, clean_source, required_scope="vision")
 
         async with safe_upload_file(
             file,
@@ -593,6 +963,7 @@ def create_app(
                     speak=speak,
                     img_path=temp_path,
                     target_device_id=target_device,
+                    client_scopes=identity.scopes,
                 )
             except BridgeError as exc:
                 _raise_bridge_http_error(exc)
@@ -613,7 +984,7 @@ def create_app(
     async def api_chat(req: APIChatRequest, request: Request) -> APIChatResponse:
         """Forward a text message to the existing ARIS agent under authenticated identity."""
         clean_source = (req.source or "web").strip().lower() or "web"
-        identity, target_device = _resolve_request_context(request, clean_source)
+        identity, target_device = _resolve_request_context(request, clean_source, required_scope="chat")
         try:
             result, audio_url = await _process_and_route_chat(
                 message=req.message,
@@ -622,6 +993,7 @@ def create_app(
                 client_id=identity.client_id,
                 speak=req.speak,
                 target_device_id=target_device,
+                client_scopes=identity.scopes,
             )
         except BridgeError as exc:
             _raise_bridge_http_error(exc)
@@ -639,8 +1011,10 @@ def create_app(
         )
 
     @app.post("/api/audio/transcribe")
-    async def api_audio_transcribe(file: UploadFile = File(...)) -> Dict[str, Any]:
+    async def api_audio_transcribe(request: Request, file: UploadFile = File(...)) -> Dict[str, Any]:
         """Transcribe uploaded WAV/MP3 audio via existing Faster-Whisper AudioAgent."""
+        identity = _require_http_identity(request, allow_mint_loopback=True)
+        _require_scope(identity, "transcribe")
         start = time.perf_counter()
         async with safe_upload_file(
             file,
@@ -663,7 +1037,8 @@ def create_app(
         """Complete voice turn: STT -> ARIS Orchestrator -> Piper TTS -> authenticated delivery."""
         start = time.perf_counter()
         clean_source = (source or "web").strip().lower() or "web"
-        identity, target_device = _resolve_request_context(request, clean_source)
+        identity, target_device = _resolve_request_context(request, clean_source, required_scope="transcribe")
+        _require_scope(identity, "chat")
 
         snap_listen = expr_mgr.update(SystemState.LISTENING)
         await _broadcast_state_and_expression(
@@ -729,6 +1104,7 @@ def create_app(
                 client_id=identity.client_id,
                 speak=speak,
                 target_device_id=target_device,
+                client_scopes=identity.scopes,
             )
         except BridgeError as exc:
             _raise_bridge_http_error(exc)
@@ -803,11 +1179,162 @@ def create_app(
     # WebSocket Endpoints
     # -----------------------------------------------------------------------
 
+    async def _send_ws_error(target_id: str, is_device: bool, payload: Dict[str, Any]) -> None:
+        if is_device:
+            await conn_mgr.send_to_device(target_id, payload)
+        else:
+            await conn_mgr.send_to_web(target_id, payload)
+
+    def _map_ws_bridge_error(exc: BridgeError) -> Dict[str, Any]:
+        if isinstance(exc, BridgeForbiddenError):
+            return {"type": "error", "code": "forbidden", "message": str(exc)}
+        if isinstance(exc, BridgeTimeoutError):
+            return {"type": "error", "code": "timeout", "message": "ARIS request timed out."}
+        if isinstance(exc, BridgeUnavailableError):
+            return {"type": "error", "code": "unavailable", "message": "ARIS agent is not currently available."}
+        logger.warning("WebSocket bridge processing failure: %s", exc)
+        return {"type": "error", "code": "processing_error", "message": "Internal ARIS processing error."}
+
+    async def _receive_ws_json_frame(
+        websocket: WebSocket,
+        *,
+        identity_id: str,
+        is_device: bool,
+        violation_count: int,
+    ) -> tuple[Optional[Dict[str, Any]], bool, int]:
+        frame = await websocket.receive()
+        if frame.get("type") == "websocket.disconnect":
+            raise WebSocketDisconnect(int(frame.get("code") or 1000))
+
+        raw_bytes = frame.get("bytes")
+        if raw_bytes is not None:
+            if len(raw_bytes) > cfg.max_ws_message_bytes:
+                logger.warning(
+                    "Closing WS connection due to oversized binary frame: target=%s size=%d limit=%d",
+                    identity_id,
+                    len(raw_bytes),
+                    cfg.max_ws_message_bytes,
+                )
+                await _send_ws_error(
+                    identity_id,
+                    is_device,
+                    {
+                        "type": "error",
+                        "code": "message_too_large",
+                        "message": "WebSocket message exceeds maximum allowed size.",
+                    },
+                )
+                await websocket.close(code=1009)
+                return None, True, violation_count
+            await _send_ws_error(
+                identity_id,
+                is_device,
+                {
+                    "type": "error",
+                    "code": "invalid_message_type",
+                    "message": "Text JSON frames are required.",
+                },
+            )
+            return None, False, violation_count
+
+        raw_text = frame.get("text")
+        if raw_text is None:
+            return None, False, violation_count
+
+        payload_len = len(raw_text.encode("utf-8", errors="replace"))
+        if payload_len > cfg.max_ws_message_bytes:
+            logger.warning(
+                "Closing WS connection due to oversized text frame: target=%s size=%d limit=%d",
+                identity_id,
+                payload_len,
+                cfg.max_ws_message_bytes,
+            )
+            await _send_ws_error(
+                identity_id,
+                is_device,
+                {
+                    "type": "error",
+                    "code": "message_too_large",
+                    "message": "WebSocket message exceeds maximum allowed size.",
+                },
+            )
+            await websocket.close(code=1009)
+            return None, True, violation_count
+
+        rl_key = f"ws:device:{identity_id}" if is_device else f"ws:web:{identity_id}"
+        allowed, retry_after = rate_limiter.check_and_record(
+            rl_key,
+            limit=cfg.ws_rate_limit_messages,
+            window_seconds=cfg.ws_rate_limit_window_seconds,
+        )
+        if not allowed:
+            violation_count += 1
+            logger.warning(
+                "WebSocket rate limit exceeded: target=%s violations=%d",
+                identity_id,
+                violation_count,
+            )
+            await _send_ws_error(
+                identity_id,
+                is_device,
+                {
+                    "type": "error",
+                    "code": "rate_limit_exceeded",
+                    "message": "Too many WebSocket messages; please slow down.",
+                    "retry_after": round(retry_after, 2),
+                },
+            )
+            if violation_count >= 2:
+                await websocket.close(code=1008)
+                return None, True, violation_count
+            return None, False, violation_count
+
+        try:
+            data = json.loads(raw_text)
+            if not isinstance(data, dict):
+                raise ValueError("Payload must be a JSON object.")
+        except Exception:
+            await _send_ws_error(
+                identity_id,
+                is_device,
+                {"type": "error", "code": "invalid_json", "message": "Invalid JSON message."},
+            )
+            return None, False, violation_count
+
+        return data, False, violation_count
+
     @app.websocket("/ws/web")
     async def ws_web(websocket: WebSocket) -> None:
         """WebSocket channel for authenticated ARIS Web UI clients."""
+        ws_ip = extract_client_ip(websocket)
+        if auth_enabled:
+            auth_blocked, _ = rate_limiter.is_limited(
+                f"auth_fail:ip:{ws_ip}",
+                limit=cfg.auth_rate_limit_attempts,
+                window_seconds=cfg.auth_rate_limit_window_seconds,
+            )
+            if auth_blocked:
+                logger.warning("Rejected /ws/web due to repeated auth failures: ip=%s", ws_ip)
+                await websocket.close(code=1008)
+                return
+
         # Never accept permanent API keys or tokens in WebSocket URL query strings
-        if websocket.query_params.get("api_key") or websocket.query_params.get("device_token"):
+        if any(
+            websocket.query_params.get(p)
+            for p in ("api_key", "device_token", "client_token", "csrf_token")
+        ):
+            await websocket.close(code=1008)
+            return
+
+        sec_fetch_site = (websocket.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            logger.warning("Rejected /ws/web connection (Sec-Fetch-Site=cross-site).")
+            await websocket.close(code=1008)
+            return
+
+        origin_hdr = websocket.headers.get("origin")
+        if origin_hdr is not None and not is_allowed_origin(origin_hdr, allowed_origin_set):
+            logger.warning("Rejected /ws/web connection from disallowed Origin.")
             await websocket.close(code=1008)
             return
 
@@ -816,23 +1343,42 @@ def create_app(
         if ticket is not None:
             ws_identity = ticket_store.consume_ws_ticket(ticket)
             if ws_identity is None:
+                rate_limiter.record_event(
+                    f"auth_fail:ip:{ws_ip}",
+                    window_seconds=cfg.auth_rate_limit_window_seconds,
+                )
                 await websocket.close(code=1008)
                 return
         elif auth_enabled:
             header_key = websocket.headers.get("X-ARIS-API-Key", "")
             ws_identity = match_secret(header_key, client_registry)
             if ws_identity is None:
+                rate_limiter.record_event(
+                    f"auth_fail:ip:{ws_ip}",
+                    window_seconds=cfg.auth_rate_limit_window_seconds,
+                )
                 await websocket.close(code=1008)
                 return
         else:
-            tok = websocket.headers.get("X-ARIS-Client-Token") or websocket.cookies.get("aris_client_token")
-            ws_identity = ticket_store.resolve_loopback_principal(tok)
-            if ws_identity is None:
-                ws_identity = ClientIdentity(
-                    client_id=f"web-{secrets.token_hex(8)}",
-                    client_type="web",
-                    scopes=WEB_DEFAULT_SCOPES,
-                )
+            hdr_tok = websocket.headers.get("X-ARIS-Client-Token")
+            if origin_hdr is not None:
+                # Browser connections with an Origin header must authenticate via single-use ticket or X-ARIS-Client-Token
+                ws_identity = ticket_store.resolve_loopback_principal(hdr_tok)
+                if ws_identity is None:
+                    logger.warning("Rejected /ws/web browser connection without WS ticket or client token header.")
+                    await websocket.close(code=1008)
+                    return
+            else:
+                if websocket.cookies.get("aris_client_token") and not hdr_tok:
+                    await websocket.close(code=1008)
+                    return
+                ws_identity = ticket_store.resolve_loopback_principal(hdr_tok)
+                if ws_identity is None:
+                    ws_identity = ClientIdentity(
+                        client_id=f"web-{secrets.token_hex(8)}",
+                        client_type="web",
+                        scopes=WEB_DEFAULT_SCOPES,
+                    )
 
         if ws_identity.client_type in ("esp32_s3", "device"):
             await websocket.close(code=1008)
@@ -840,7 +1386,12 @@ def create_app(
 
         client_id = ws_identity.client_id
         try:
-            await conn_mgr.connect_web(websocket, client_id=client_id, reject_duplicate=True)
+            await conn_mgr.connect_web(
+                websocket,
+                client_id=client_id,
+                reject_duplicate=True,
+                scopes=ws_identity.scopes,
+            )
         except DuplicateConnectionError:
             logger.warning("Rejected duplicate active WebSocket connection: client_id=%s", client_id)
             await websocket.close(code=1008)
@@ -848,7 +1399,6 @@ def create_app(
 
         try:
             snap = expr_mgr.get_snapshot()
-            dev_status = dev_mgr.get_status()
             await conn_mgr.send_to_web(
                 client_id,
                 {
@@ -859,31 +1409,32 @@ def create_app(
             )
             await conn_mgr.send_to_web(
                 client_id,
-                {
-                    "type": "device_status",
-                    "connected": dev_status["connected_count"] > 0,
-                    "connected_count": dev_status["connected_count"],
-                    "devices": dev_status["devices"],
-                },
+                _build_device_status_payload(ws_identity.scopes),
             )
 
+            ws_violations = 0
             while True:
-                raw_text = await websocket.receive_text()
-                try:
-                    data = json.loads(raw_text)
-                    if not isinstance(data, dict):
-                        raise ValueError("Payload must be a JSON object.")
-                except Exception:
-                    await conn_mgr.send_to_web(
-                        client_id,
-                        {"type": "error", "code": "invalid_json", "message": "Invalid JSON message."},
-                    )
+                data, should_close, ws_violations = await _receive_ws_json_frame(
+                    websocket,
+                    identity_id=client_id,
+                    is_device=False,
+                    violation_count=ws_violations,
+                )
+                if should_close:
+                    break
+                if data is None:
                     continue
 
                 msg_type = str(data.get("type") or "").strip().lower()
                 if msg_type == "ping":
                     await conn_mgr.send_to_web(client_id, {"type": "pong", "timestamp": time.time()})
                 elif msg_type == "chat":
+                    if "chat" not in ws_identity.scopes and "*" not in ws_identity.scopes:
+                        await conn_mgr.send_to_web(
+                            client_id,
+                            {"type": "error", "code": "forbidden", "message": "Client lacks 'chat' permission."},
+                        )
+                        continue
                     text_msg = str(data.get("message") or "").strip()
                     if not text_msg:
                         await conn_mgr.send_to_web(
@@ -901,17 +1452,10 @@ def create_app(
                             client_id=client_id,
                             speak=speak_flag,
                             target_web_client_id=client_id,
-                        )
-                    except BridgeForbiddenError as exc:
-                        await conn_mgr.send_to_web(
-                            client_id,
-                            {"type": "error", "code": "forbidden", "message": str(exc)},
+                            client_scopes=ws_identity.scopes,
                         )
                     except BridgeError as exc:
-                        await conn_mgr.send_to_web(
-                            client_id,
-                            {"type": "error", "code": "processing_error", "message": str(exc)},
-                        )
+                        await conn_mgr.send_to_web(client_id, _map_ws_bridge_error(exc))
                 else:
                     await conn_mgr.send_to_web(
                         client_id,
@@ -931,7 +1475,30 @@ def create_app(
     @app.websocket("/ws/device")
     async def ws_device(websocket: WebSocket) -> None:
         """WebSocket channel for authenticated ESP32-S3 hardware clients."""
-        if websocket.query_params.get("api_key") or websocket.query_params.get("device_token"):
+        ws_ip = extract_client_ip(websocket)
+        if auth_enabled:
+            auth_blocked, _ = rate_limiter.is_limited(
+                f"auth_fail:ip:{ws_ip}",
+                limit=cfg.auth_rate_limit_attempts,
+                window_seconds=cfg.auth_rate_limit_window_seconds,
+            )
+            if auth_blocked:
+                logger.warning("Rejected /ws/device due to repeated auth failures: ip=%s", ws_ip)
+                await websocket.close(code=1008)
+                return
+
+        if any(
+            websocket.query_params.get(p)
+            for p in ("api_key", "device_token", "client_token", "csrf_token")
+        ):
+            await websocket.close(code=1008)
+            return
+
+        # Reject browser-originated WebSocket handshakes; hardware firmware omits Origin
+        if websocket.headers.get("origin") is not None or (
+            websocket.headers.get("sec-fetch-site") or ""
+        ).strip().lower() == "cross-site":
+            logger.warning("Rejected /ws/device connection carrying browser Origin/cross-site header.")
             await websocket.close(code=1008)
             return
 
@@ -945,6 +1512,10 @@ def create_app(
             allowed_device_ids=allowed_device_ids,
         )
         if dev_identity is None:
+            rate_limiter.record_event(
+                f"auth_fail:ip:{ws_ip}",
+                window_seconds=cfg.auth_rate_limit_window_seconds,
+            )
             logger.warning("Rejected /ws/device connection: %s", reject_reason)
             await websocket.close(code=1008)
             return
@@ -959,14 +1530,10 @@ def create_app(
 
         rec = dev_mgr.register_device(device_id)
 
-        await conn_mgr.broadcast_web(
-            {
-                "type": "device_status",
-                "connected": True,
-                "device_id": device_id,
-                "reconnect_count": rec.reconnect_count,
-                "devices": dev_mgr.get_status()["devices"],
-            }
+        await _broadcast_device_status_scoped(
+            event_device_id=device_id,
+            connected_flag=True,
+            reconnect_count=rec.reconnect_count,
         )
 
         try:
@@ -977,17 +1544,17 @@ def create_app(
                 device_id=device_id,
             )
 
+            dev_violations = 0
             while True:
-                raw_text = await websocket.receive_text()
-                try:
-                    data = json.loads(raw_text)
-                    if not isinstance(data, dict):
-                        raise ValueError("Payload must be a JSON object.")
-                except Exception:
-                    await conn_mgr.send_to_device(
-                        device_id,
-                        {"type": "error", "code": "invalid_json", "message": "Invalid JSON message."},
-                    )
+                data, should_close, dev_violations = await _receive_ws_json_frame(
+                    websocket,
+                    identity_id=device_id,
+                    is_device=True,
+                    violation_count=dev_violations,
+                )
+                if should_close:
+                    break
+                if data is None:
                     continue
 
                 msg_type = str(data.get("type") or "").strip().lower()
@@ -1037,6 +1604,12 @@ def create_app(
                         {"type": "pong", "device_id": device_id, "timestamp": time.time()},
                     )
                 elif msg_type == "chat":
+                    if "chat" not in dev_identity.scopes and "*" not in dev_identity.scopes:
+                        await conn_mgr.send_to_device(
+                            device_id,
+                            {"type": "error", "code": "forbidden", "message": "Device lacks 'chat' permission."},
+                        )
+                        continue
                     text_msg = str(data.get("message") or "").strip()
                     if not text_msg:
                         await conn_mgr.send_to_device(
@@ -1053,17 +1626,10 @@ def create_app(
                             client_id=device_id,
                             speak=speak_flag,
                             target_device_id=device_id,
-                        )
-                    except BridgeForbiddenError as exc:
-                        await conn_mgr.send_to_device(
-                            device_id,
-                            {"type": "error", "code": "forbidden", "message": str(exc)},
+                            client_scopes=dev_identity.scopes,
                         )
                     except BridgeError as exc:
-                        await conn_mgr.send_to_device(
-                            device_id,
-                            {"type": "error", "code": "processing_error", "message": str(exc)},
-                        )
+                        await conn_mgr.send_to_device(device_id, _map_ws_bridge_error(exc))
                 else:
                     await conn_mgr.send_to_device(
                         device_id,
@@ -1081,13 +1647,9 @@ def create_app(
             removed = await conn_mgr.disconnect_device(device_id, websocket=websocket)
             if removed:
                 dev_mgr.mark_disconnected(device_id)
-                await conn_mgr.broadcast_web(
-                    {
-                        "type": "device_status",
-                        "connected": False,
-                        "device_id": device_id,
-                        "devices": dev_mgr.get_status()["devices"],
-                    }
+                await _broadcast_device_status_scoped(
+                    event_device_id=device_id,
+                    connected_flag=False,
                 )
 
     return app

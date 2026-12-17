@@ -29,6 +29,8 @@ import logging
 import re
 from typing import Any, Callable, Dict, Optional, Set
 
+from core.tool_security import validate_tool_arguments
+
 logger = logging.getLogger("ARIS.RealHandlers")
 
 # Generic stop words and place-holders that cannot serve as a valid search subject
@@ -163,10 +165,8 @@ class RealHandlerAdapter:
         if not self.internet_agent:
             raise RuntimeError("InternetAgent is unavailable")
 
-        raw_query = parameters.get("query", "")
-        if not isinstance(raw_query, str):
-            raise ValueError(f"Web search query must be a string, got {type(raw_query).__name__}")
-
+        validated = validate_tool_arguments("web_search", parameters)
+        raw_query = validated.get("query", "")
         clean_query = raw_query.strip()
 
         # Resolve referential dependency from preceding vision step
@@ -199,6 +199,7 @@ class RealHandlerAdapter:
             raise ValueError("Web search query cannot be empty")
 
         logger.info(f"[REAL_HANDLER] Executing web search for: '{clean_query}'")
+        validate_tool_arguments("web_search", {"query": clean_query})
         return self.internet_agent.search(clean_query)
 
     def handle_play_media(self, parameters: Dict[str, Any], context: Dict[int, Any]) -> Dict[str, Any]:
@@ -218,9 +219,15 @@ class RealHandlerAdapter:
         if not self.media_agent:
             raise RuntimeError("MediaAgent is unavailable")
 
+        unknown_keys = set(parameters.keys()) - {"query", "selection", "confirmed"} if isinstance(parameters, dict) else {"*"}
+        if unknown_keys:
+            raise ValueError(f"Unexpected media parameters: {', '.join(sorted(unknown_keys))}")
+
         raw_query = parameters.get("query", "")
         if not isinstance(raw_query, str):
             raise ValueError(f"Media query must be a string, got {type(raw_query).__name__}")
+        if raw_query.strip():
+            validate_tool_arguments("play_media", parameters)
 
         clean_query = raw_query.strip()
 
@@ -277,6 +284,7 @@ class RealHandlerAdapter:
             raise ValueError("Media query cannot be empty")
 
         logger.info(f"[REAL_HANDLER] Executing media playback for: '{clean_query}'")
+        validate_tool_arguments("play_media", {"query": clean_query})
         resp = self.media_agent.play_query(clean_query)
         if not resp.success:
             raise RuntimeError(resp.message or f"Media playback failed for '{clean_query}'")
@@ -305,11 +313,8 @@ class RealHandlerAdapter:
         if not self.vision_agent:
             raise RuntimeError("VisionAgent is unavailable")
 
-        prompt = parameters.get("prompt", "describe what you see")
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise ValueError("Vision prompt must be a non-empty string")
-
-        clean_prompt = prompt.strip()
+        validated = validate_tool_arguments("vision", parameters)
+        clean_prompt = validated["prompt"]
         logger.info(f"[REAL_HANDLER] Executing vision capture with prompt: '{clean_prompt}'")
         result = self.vision_agent.capture_and_analyze(clean_prompt)
 

@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+import inspect
 import json
 import logging
 import os
@@ -9,16 +10,17 @@ from pathlib import Path
 import socket
 import threading
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, Optional, Tuple
 
 from agents.media_agent import MediaAgent
 from api.adapters import ReplyAccumulator
 from tools.media_player import MediaPlayerInterface, MediaState
 from backend.expression_manager import Expression, ExpressionManager, SystemState
-from core.intent_router import IntentRouter
+from core.intent_router import Intent, IntentRouter
 from core.llm_manager import DEFAULT_OLLAMA_OPTIONS, LLMManager
 from core.orchestrator import Orchestrator
 from core.state_manager import BotStates, SilentSoundManager, StateManager
+from core.tool_security import ToolSecurityError, validate_tool_arguments
 from memory.memory_interface import SessionNotFoundError, SessionOwnershipError
 from memory.memory_manager import MemoryManager, authorize_session
 from memory.sqlite_memory import SQLiteMemoryStore
@@ -236,6 +238,8 @@ class ARISBridge:
         self._listener_registered = False
         self._suppress_state_listener = False
         self._pending_state_tasks: set[asyncio.Task] = set()
+        self._media_owner_lock = threading.RLock()
+        self._media_owner_client_id: Optional[str] = None
 
         if self._state_manager is not None:
             self._register_state_listener()
@@ -369,6 +373,8 @@ class ARISBridge:
                 logger.warning("Error releasing media player: %s", exc)
             self._media_player = None
             self._media_agent = None
+        with self._media_owner_lock:
+            self._media_owner_client_id = None
 
         if self._camera is not None:
             try:
@@ -395,6 +401,7 @@ class ARISBridge:
         session_id: Optional[str] = None,
         client_id: Optional[str] = None,
         img_path: Optional[str] = None,
+        client_scopes: Optional[Iterable[str]] = None,
     ) -> BridgeResponse:
         """Forward a user message to the existing ARIS Orchestrator and return structured output."""
         if not self._initialized or self._orchestrator is None:
@@ -436,6 +443,34 @@ class ARISBridge:
                 except ValueError as exc:
                     raise BridgeError(str(exc)) from exc
 
+            if self._media_agent is not None:
+                try:
+                    pre_intent = orch.intent_router.classify(clean_message)
+                    wants_media = pre_intent.intent == Intent.MEDIA_REQUEST
+                    if not wants_media and getattr(orch, "planner_enabled", False) and getattr(orch, "planner", None):
+                        try:
+                            cand = (
+                                orch.planner.decompose(clean_message)
+                                if hasattr(orch.planner, "decompose")
+                                else None
+                            )
+                            if cand and any(getattr(s, "step_type", None) == "play_media" for s in cand.steps):
+                                wants_media = True
+                        except Exception:
+                            pass
+                    if wants_media:
+                        with self._media_owner_lock:
+                            curr_state, _ = self._read_raw_media_state()
+                            owner = self._media_owner_client_id
+                            if owner is not None and owner != resolved_client_id and curr_state in ("PLAYING", "PAUSED"):
+                                raise BridgeForbiddenError(
+                                    "Access denied: active media playback belongs to another client."
+                                )
+                except BridgeForbiddenError:
+                    raise
+                except Exception:
+                    pass
+
             state_mgr = self._state_manager or orch.state_manager
             if self._state_manager is None:
                 self._state_manager = state_mgr
@@ -448,12 +483,22 @@ class ARISBridge:
                 orch.stream_text_callback = accumulator.on_text_chunk
                 orch.tts_enqueue_callback = accumulator.on_tts_enqueue
                 try:
+                    req_kwargs: Dict[str, Any] = {
+                        "img_path": img_path,
+                        "session_id": resolved_session_id,
+                        "client_id": resolved_client_id,
+                        "client_type": resolved_client_type,
+                    }
+                    try:
+                        if "client_scopes" in inspect.signature(orch.handle_request).parameters:
+                            req_kwargs["client_scopes"] = (
+                                frozenset(client_scopes) if client_scopes is not None else None
+                            )
+                    except (TypeError, ValueError):
+                        pass
                     orch.handle_request(
                         clean_message,
-                        img_path=img_path,
-                        session_id=resolved_session_id,
-                        client_id=resolved_client_id,
-                        client_type=resolved_client_type,
+                        **req_kwargs,
                     )
                     reply = accumulator.get_reply()
                     if reply.startswith("ARIS: "):
@@ -483,6 +528,15 @@ class ARISBridge:
                 raise BridgeError(f"ARIS processing failed: {exc}") from exc
 
             await self._flush_state_callbacks()
+
+            if self._media_agent is not None:
+                with self._media_owner_lock:
+                    after_state, after_track = self._read_raw_media_state()
+                    if after_state in ("PLAYING", "PAUSED") or (after_track is not None and after_state not in ("IDLE", "STOPPED")):
+                        if self._media_owner_client_id is None or self._media_owner_client_id == resolved_client_id:
+                            self._media_owner_client_id = resolved_client_id
+                    elif self._media_owner_client_id == resolved_client_id and after_state in ("IDLE", "STOPPED"):
+                        self._media_owner_client_id = None
 
             raw_state, _ = state_mgr.get_state()
             final_sys_state = ExpressionManager.normalize_state(raw_state)
@@ -610,11 +664,10 @@ class ARISBridge:
         except Exception:
             return False
 
-    def get_media_status(self) -> Dict[str, Any]:
-        """Return sanitized active media playback state and track metadata."""
+    def _read_raw_media_state(self) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Read current MediaAgent playback state and track metadata safely."""
         if self._media_agent is None:
-            return {"enabled": False, "state": "IDLE", "track": None}
-
+            return "IDLE", None
         try:
             raw_state = self._media_agent.get_state()
             state_str = raw_state.value if hasattr(raw_state, "value") else str(raw_state)
@@ -637,46 +690,111 @@ class ARISBridge:
         except Exception:
             track_data = None
 
+        return state_str, track_data
+
+    def get_media_owner_client_id(self) -> Optional[str]:
+        """Return the client_id owning active media playback, or None when idle."""
+        with self._media_owner_lock:
+            state_str, track_data = self._read_raw_media_state()
+            if state_str in ("IDLE", "STOPPED") and track_data is None:
+                self._media_owner_client_id = None
+            return self._media_owner_client_id
+
+    def get_media_status(self, client_id: Optional[str] = None) -> Dict[str, Any]:
+        """Return owner-scoped media playback state and track metadata without cross-client leaks."""
+        if self._media_agent is None:
+            return {"enabled": False, "state": "IDLE", "track": None}
+
+        with self._media_owner_lock:
+            state_str, track_data = self._read_raw_media_state()
+            if state_str in ("IDLE", "STOPPED") and track_data is None:
+                self._media_owner_client_id = None
+
+            owner = self._media_owner_client_id
+            req_cid = (client_id or "").strip() or None
+            if owner is not None and (req_cid is None or req_cid != owner):
+                # Do not disclose another client's active track or playback activity
+                return {
+                    "enabled": True,
+                    "state": "IDLE",
+                    "track": None,
+                }
+
         return {
             "enabled": True,
             "state": state_str,
             "track": track_data,
         }
 
-    async def control_media(self, action: str, query: Optional[str] = None) -> Dict[str, Any]:
-        """Execute a media playback or transport action safely without blocking the event loop."""
+    async def control_media(
+        self,
+        action: str,
+        query: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Execute an owner-verified media playback or transport action."""
         if self._media_agent is None:
             raise BridgeUnavailableError("Media playback is not enabled on this backend.")
 
+        clean_cid = (client_id or "").strip() or None
+        if clean_cid is None:
+            raise BridgeForbiddenError("Authenticated client identity is required for media control.")
+
         clean_action = (action or "").strip().lower()
         clean_query = (query or "").strip()
+        if clean_action not in ("play", "pause", "resume", "stop"):
+            raise BridgeError(f"Unsupported media action '{clean_action}'.")
 
         if clean_action == "play":
             if not clean_query:
                 raise BridgeError("A song title or search query is required to play music.")
+            try:
+                validated = validate_tool_arguments("play_media", {"query": clean_query})
+                clean_query = validated["query"]
+            except ToolSecurityError as exc:
+                raise BridgeError(str(exc)) from exc
+
+        with self._media_owner_lock:
+            curr_state, _ = self._read_raw_media_state()
+            owner = self._media_owner_client_id
+            if curr_state in ("IDLE", "STOPPED") and _ is None:
+                self._media_owner_client_id = None
+                owner = None
+            if owner is not None and owner != clean_cid and curr_state in ("PLAYING", "PAUSED"):
+                raise BridgeForbiddenError(
+                    "Access denied: active media playback belongs to another client."
+                )
+
+        if clean_action == "play":
             resp = await asyncio.to_thread(self._media_agent.play_query, clean_query)
+            with self._media_owner_lock:
+                after_state, _ = self._read_raw_media_state()
+                if bool(getattr(resp, "success", False)) or after_state in ("PLAYING", "PAUSED"):
+                    self._media_owner_client_id = clean_cid
         elif clean_action == "pause":
             resp = await asyncio.to_thread(self._media_agent.pause_playback)
         elif clean_action == "resume":
             resp = await asyncio.to_thread(self._media_agent.resume_playback)
-        elif clean_action == "stop":
+        else:  # stop
             resp = await asyncio.to_thread(self._media_agent.stop_playback)
-        else:
-            raise BridgeError(f"Unsupported media action '{clean_action}'.")
+            with self._media_owner_lock:
+                after_state, _ = self._read_raw_media_state()
+                if after_state in ("IDLE", "STOPPED"):
+                    self._media_owner_client_id = None
 
         return {
             "success": bool(getattr(resp, "success", False)),
             "message": str(getattr(resp, "message", "")),
-            **self.get_media_status(),
+            **self.get_media_status(client_id=clean_cid),
         }
 
-    def get_agent_status(self) -> Dict[str, Any]:
-        """Return non-invasive ARIS agent status and subsystem availability."""
+    def get_agent_status(self, client_id: Optional[str] = None) -> Dict[str, Any]:
+        """Return non-invasive ARIS agent status and caller-scoped media state."""
         orch = self._orchestrator
         llm_mgr = getattr(orch, "llm_manager", None) if orch else None
         mem_mgr = getattr(orch, "memory_manager", None) if orch else None
         snap = self._expression_manager.get_snapshot()
-        media_status = self.get_media_status()
+        media_status = self.get_media_status(client_id=client_id)
 
         return {
             "initialized": self._initialized and orch is not None,

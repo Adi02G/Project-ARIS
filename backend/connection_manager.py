@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 import uuid
 from fastapi import WebSocket
 
@@ -21,6 +21,7 @@ class ConnectionManager:
         self._send_timeout = send_timeout_seconds
         self._lock = asyncio.Lock()
         self._web_clients: Dict[str, WebSocket] = {}
+        self._web_scopes: Dict[str, FrozenSet[str]] = {}
         self._device_clients: Dict[str, WebSocket] = {}
 
     async def connect_web(
@@ -28,6 +29,7 @@ class ConnectionManager:
         websocket: WebSocket,
         client_id: Optional[str] = None,
         reject_duplicate: bool = True,
+        scopes: Optional[FrozenSet[str]] = None,
     ) -> str:
         """Accept and register a Web UI WebSocket connection, rejecting duplicate active IDs."""
         cid = (client_id or "").strip() or f"web-{uuid.uuid4().hex[:8]}"
@@ -35,6 +37,7 @@ class ConnectionManager:
             if reject_duplicate and cid in self._web_clients:
                 raise DuplicateConnectionError(f"Web client '{cid}' is already connected.")
             self._web_clients[cid] = websocket
+            self._web_scopes[cid] = frozenset(scopes) if scopes is not None else frozenset()
             total = len(self._web_clients)
         try:
             await websocket.accept()
@@ -55,11 +58,17 @@ class ConnectionManager:
             current = self._web_clients.get(client_id)
             if current is not None and (websocket is None or current is websocket):
                 self._web_clients.pop(client_id, None)
+                self._web_scopes.pop(client_id, None)
                 removed = True
             total = len(self._web_clients)
         if removed:
             logger.info("Web client disconnected: client_id=%s total_web=%d", client_id, total)
         return removed
+
+    async def get_web_client_scopes(self) -> List[Tuple[str, FrozenSet[str]]]:
+        """Snapshot connected web client IDs with their server-verified scopes."""
+        async with self._lock:
+            return [(cid, self._web_scopes.get(cid, frozenset())) for cid in self._web_clients.keys()]
 
     async def connect_device(
         self,

@@ -120,6 +120,14 @@ class BackendConfig:
     client_keys: Optional[str] = field(default=None, repr=False)
     device_keys: Optional[str] = field(default=None, repr=False)
     allowed_device_ids: Tuple[str, ...] = ()
+    http_rate_limit_requests: int = 120
+    http_rate_limit_window_seconds: float = 60.0
+    auth_rate_limit_attempts: int = 20
+    auth_rate_limit_window_seconds: float = 60.0
+    ws_rate_limit_messages: int = 60
+    ws_rate_limit_window_seconds: float = 10.0
+    max_json_body_bytes: int = 65536
+    max_ws_message_bytes: int = 16384
 
     @classmethod
     def from_env(cls, env_file: Optional[Path] = None) -> "BackendConfig":
@@ -157,6 +165,25 @@ class BackendConfig:
         device_keys = raw_device_keys if raw_device_keys else None
         allowed_device_ids = _parse_csv(os.environ.get("ARIS_ALLOWED_DEVICE_IDS"))
 
+        http_rl_reqs = _parse_int(os.environ.get("ARIS_HTTP_RATE_LIMIT_REQUESTS"), default=120, min_val=1, max_val=100000)
+        http_rl_win = _parse_float(os.environ.get("ARIS_HTTP_RATE_LIMIT_WINDOW"), default=60.0, min_val=0.5)
+        auth_rl_attempts = _parse_int(os.environ.get("ARIS_AUTH_RATE_LIMIT_ATTEMPTS"), default=20, min_val=1, max_val=10000)
+        auth_rl_win = _parse_float(os.environ.get("ARIS_AUTH_RATE_LIMIT_WINDOW"), default=60.0, min_val=0.5)
+        ws_rl_msgs = _parse_int(os.environ.get("ARIS_WS_RATE_LIMIT_MESSAGES"), default=60, min_val=1, max_val=100000)
+        ws_rl_win = _parse_float(os.environ.get("ARIS_WS_RATE_LIMIT_WINDOW"), default=10.0, min_val=0.5)
+        max_json_bytes = _parse_int(
+            os.environ.get("ARIS_MAX_JSON_BODY_BYTES"),
+            default=65536,
+            min_val=256,
+            max_val=1048576,
+        )
+        max_ws_bytes = _parse_int(
+            os.environ.get("ARIS_MAX_WS_MESSAGE_BYTES"),
+            default=16384,
+            min_val=256,
+            max_val=1048576,
+        )
+
         return cls(
             host=host,
             port=port,
@@ -172,6 +199,14 @@ class BackendConfig:
             client_keys=client_keys,
             device_keys=device_keys,
             allowed_device_ids=allowed_device_ids,
+            http_rate_limit_requests=http_rl_reqs,
+            http_rate_limit_window_seconds=http_rl_win,
+            auth_rate_limit_attempts=auth_rl_attempts,
+            auth_rate_limit_window_seconds=auth_rl_win,
+            ws_rate_limit_messages=ws_rl_msgs,
+            ws_rate_limit_window_seconds=ws_rl_win,
+            max_json_body_bytes=max_json_bytes,
+            max_ws_message_bytes=max_ws_bytes,
         )
 
 

@@ -535,21 +535,30 @@ class TestWebUIMediaPlaybackIntegration(unittest.IsolatedAsyncioTestCase):
         base_http = f"http://127.0.0.1:{self.port}"
         base_ws = f"ws://127.0.0.1:{self.port}"
 
-        async with websockets.connect(f"{base_ws}/ws/web?client_id=web-media") as web_ws:
-            _ = json.loads(await asyncio.wait_for(web_ws.recv(), timeout=3.0))
-            _ = json.loads(await asyncio.wait_for(web_ws.recv(), timeout=3.0))
+        async with httpx.AsyncClient(base_url=base_http, timeout=10.0) as client:
+            t_resp = await client.post("/api/auth/ws-ticket")
+            self.assertEqual(t_resp.status_code, 200)
+            ticket_info = t_resp.json()
+            client_hdr = {"X-ARIS-Client-Token": ticket_info["client_token"]}
 
-            async with httpx.AsyncClient(base_url=base_http, timeout=10.0) as client:
-                r_init = await client.get("/api/media/status")
+            async with websockets.connect(f"{base_ws}/ws/web?ticket={ticket_info['ticket']}") as web_ws:
+                _ = json.loads(await asyncio.wait_for(web_ws.recv(), timeout=3.0))
+                _ = json.loads(await asyncio.wait_for(web_ws.recv(), timeout=3.0))
+
+                r_init = await client.get("/api/media/status", headers=client_hdr)
                 self.assertEqual(r_init.status_code, 200)
                 self.assertTrue(r_init.json()["enabled"])
                 self.assertEqual(r_init.json()["state"], "IDLE")
 
-                r_chat = await client.post("/api/chat", json={"message": "play Starboy", "source": "web", "speak": False})
+                r_chat = await client.post(
+                    "/api/chat",
+                    headers=client_hdr,
+                    json={"message": "play Starboy", "source": "web", "speak": False},
+                )
                 self.assertEqual(r_chat.status_code, 200)
                 self.assertIn("Now playing Starboy", r_chat.json()["response"])
 
-                # Verify Web UI receives synchronized media_update via WebSocket
+                # Verify Web UI owner receives synchronized media_update via WebSocket
                 got_media_ws = False
                 for _ in range(10):
                     wmsg = json.loads(await asyncio.wait_for(web_ws.recv(), timeout=3.0))
@@ -558,20 +567,20 @@ class TestWebUIMediaPlaybackIntegration(unittest.IsolatedAsyncioTestCase):
                         break
                 self.assertTrue(got_media_ws)
 
-                r_st = await client.get("/api/media/status")
+                r_st = await client.get("/api/media/status", headers=client_hdr)
                 self.assertEqual(r_st.status_code, 200)
                 self.assertEqual(r_st.json()["state"], "PLAYING")
                 self.assertEqual(r_st.json()["track"]["title"], "Starboy")
 
-                r_pause = await client.post("/api/media/control", json={"action": "pause"})
+                r_pause = await client.post("/api/media/control", headers=client_hdr, json={"action": "pause"})
                 self.assertEqual(r_pause.status_code, 200)
                 self.assertEqual(r_pause.json()["state"], "PAUSED")
 
-                r_resume = await client.post("/api/media/control", json={"action": "resume"})
+                r_resume = await client.post("/api/media/control", headers=client_hdr, json={"action": "resume"})
                 self.assertEqual(r_resume.status_code, 200)
                 self.assertEqual(r_resume.json()["state"], "PLAYING")
 
-                r_stop = await client.post("/api/media/control", json={"action": "stop"})
+                r_stop = await client.post("/api/media/control", headers=client_hdr, json={"action": "stop"})
                 self.assertEqual(r_stop.status_code, 200)
                 self.assertEqual(r_stop.json()["state"], "STOPPED")
                 self.assertIsNone(r_stop.json()["track"])

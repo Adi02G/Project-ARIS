@@ -7,7 +7,8 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
 
 from api.adapters import (
     CLIENT_TYPE_DEFAULT_SCOPES,
@@ -19,6 +20,74 @@ from api.adapters import (
 
 
 _DEVICE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+def normalize_origin(origin: Optional[str]) -> Optional[str]:
+    """Normalize an HTTP/HTTPS Origin header to 'scheme://netloc' or return None if invalid."""
+    if not origin or not isinstance(origin, str):
+        return None
+    raw = origin.strip()
+    if not raw or raw.lower() == "null" or raw == "*":
+        return None
+    if any(ch.isspace() for ch in raw):
+        return None
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    if not parsed.netloc or parsed.username or parsed.password:
+        return None
+    if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+        return None
+    return f"{scheme}://{parsed.netloc.lower()}"
+
+
+def extract_origin_from_referer(referer: Optional[str]) -> Optional[str]:
+    """Extract normalized 'scheme://netloc' origin from a Referer URL header."""
+    if not referer or not isinstance(referer, str):
+        return None
+    try:
+        parsed = urlparse(referer.strip())
+    except Exception:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return f"{scheme}://{parsed.netloc.lower()}"
+
+
+def build_allowed_origin_set(
+    allowed_origins: Sequence[str],
+    port: Optional[int] = None,
+) -> FrozenSet[str]:
+    """Build normalized allowed origin set, never enabling wildcard '*'."""
+    normalized = []
+    for item in allowed_origins or ():
+        norm = normalize_origin(item)
+        if norm is not None:
+            normalized.append(norm)
+    if not normalized:
+        defaults = [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ]
+        if port and port not in (3000, 5173, 8000):
+            defaults.extend([f"http://127.0.0.1:{port}", f"http://localhost:{port}"])
+        normalized.extend(defaults)
+    return frozenset(normalized)
+
+
+def is_allowed_origin(origin: Optional[str], allowed_set: FrozenSet[str]) -> bool:
+    """Return True if origin normalizes cleanly to an entry in allowed_set."""
+    norm = normalize_origin(origin)
+    return norm is not None and norm in allowed_set
 
 WEB_DEFAULT_SCOPES: FrozenSet[str] = DESKTOP_SCOPES
 EXTENDED_TYPE_SCOPES: Dict[str, FrozenSet[str]] = {
@@ -208,6 +277,39 @@ class WebSocketTicketStore:
         self._lock = threading.Lock()
         self._tickets: "OrderedDict[str, TicketRecord]" = OrderedDict()
         self._browser_tokens: "OrderedDict[str, Tuple[ClientIdentity, float]]" = OrderedDict()
+        self._csrf_tokens: "OrderedDict[str, float]" = OrderedDict()
+
+    def issue_csrf_token(self, ttl_seconds: float = 86400.0) -> str:
+        """Mint and track a cryptographically random CSRF double-submit token."""
+        now = time.time()
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            stale = [k for k, exp in self._csrf_tokens.items() if exp <= now]
+            for k in stale:
+                self._csrf_tokens.pop(k, None)
+            while len(self._csrf_tokens) >= self._max_principals:
+                self._csrf_tokens.popitem(last=False)
+            self._csrf_tokens[token] = now + max(60.0, float(ttl_seconds))
+        return token
+
+    def verify_csrf_token(self, cookie_token: Optional[str], header_token: Optional[str]) -> bool:
+        """Verify CSRF double-submit header matches cookie and was server-issued."""
+        if not cookie_token or not header_token:
+            return False
+        if not isinstance(cookie_token, str) or not isinstance(header_token, str):
+            return False
+        c_val = cookie_token.strip()
+        h_val = header_token.strip()
+        if not c_val or not h_val or not secrets.compare_digest(c_val, h_val):
+            return False
+        now = time.time()
+        with self._lock:
+            exp = self._csrf_tokens.get(c_val)
+            if exp is None or exp <= now:
+                self._csrf_tokens.pop(c_val, None)
+                return False
+            self._csrf_tokens.move_to_end(c_val)
+            return True
 
     def _prune_tickets_locked(self, now: float) -> None:
         expired = [k for k, rec in self._tickets.items() if rec.expires_at <= now]

@@ -97,12 +97,24 @@ DESKTOP_SCOPES: FrozenSet[str] = frozenset({
     "vision",
     "sensors:write",
     "sensors:read",
+    "tools:time",
+    "tools:search",
+    "tools:media",
+    "memory:read",
+    "memory:write",
+    "memory:clear",
 })
 ESP32_S3_SCOPES: FrozenSet[str] = frozenset({
     "chat",
     "transcribe",
     "synthesize",
     "vision",
+    "tools:time",
+    "tools:search",
+    "tools:media",
+    "memory:read",
+    "memory:write",
+    "memory:clear",
 })
 ESP32_WROOM_SCOPES: FrozenSet[str] = frozenset({
     "sensors:write",
@@ -112,6 +124,11 @@ LEGACY_API_SCOPES: FrozenSet[str] = frozenset({
     "transcribe",
     "synthesize",
     "vision",
+    "tools:time",
+    "tools:search",
+    "tools:media",
+    "memory:read",
+    "memory:write",
 })
 
 CLIENT_TYPE_DEFAULT_SCOPES = {
