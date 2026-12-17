@@ -48,3 +48,9 @@ test_audio.wav
 .DS_Store
 Thumbs.db
 ehthumbs.db
+
+# --- Firmware Secrets & Build Artifacts ---
+**/secrets.h
+**/build/
+firmware/**/build/
+

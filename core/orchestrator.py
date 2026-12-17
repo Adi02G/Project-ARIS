@@ -998,7 +998,12 @@ class Orchestrator:
                     )
                 ):
                     try:
-                        self.fact_extractor.process_turn_async(user_msg, assistant_msg)
+                        extract_cid = active_client_id if active_client_id != DEFAULT_CLIENT_ID else None
+                        self.fact_extractor.process_turn_async(
+                            user_msg,
+                            assistant_msg,
+                            client_id=extract_cid,
+                        )
                     except Exception as e:
                         print(f"[ORCHESTRATOR] Fact extraction dispatch error: {e}", flush=True)
 

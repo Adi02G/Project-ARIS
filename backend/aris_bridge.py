@@ -406,6 +406,8 @@ class ARISBridge:
 
         clean_source = (source or "web").strip().lower() or "web"
         resolved_client_id = (client_id or "").strip() or f"{clean_source}_client"
+        if resolved_client_id == "legacy":
+            raise BridgeForbiddenError("Access denied: reserved 'legacy' client namespace cannot be used.")
         resolved_session_id = (session_id or "").strip() or f"{resolved_client_id}:default"
         resolved_client_type = "esp32_s3" if "esp32" in clean_source or "device" in clean_source else clean_source
 

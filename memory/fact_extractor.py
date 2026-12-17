@@ -9,10 +9,11 @@ from dataclasses import dataclass, field
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from memory.memory_interface import MemoryEntry
+from memory.memory_interface import DEFAULT_CLIENT_ID, MemoryEntry
 from memory.memory_manager import MemoryManager
 
 logger = logging.getLogger("ARIS.FactExtractor")
@@ -115,6 +116,7 @@ class FactExtractor:
             max_workers=max_workers,
             thread_name_prefix="aris_fact_extractor",
         )
+        self._state_lock = threading.Lock()
         self._processed_turns: Set[str] = set()
 
     # =========================================================================
@@ -552,16 +554,31 @@ class FactExtractor:
         valid_candidates = [c for c in candidates if self.validate_candidate(c)]
         return valid_candidates
 
-    def process_turn(self, user_message: str, assistant_message: str) -> List[FactCandidate]:
-        """Synchronously extract, validate, and persist user facts from a conversation turn."""
+    def process_turn(
+        self,
+        user_message: str,
+        assistant_message: str,
+        client_id: Optional[str] = None,
+    ) -> List[FactCandidate]:
+        """Synchronously extract, validate, and persist user facts scoped to client_id."""
         clean_user = user_message.strip() if user_message else ""
         if not clean_user:
             return []
 
-        # Deduplication: Avoid extracting from the exact same user utterance multiple times
-        turn_key = f"{clean_user[:64]}_{len(clean_user)}"
-        if turn_key in self._processed_turns:
-            return []
+        resolved_client_id: Optional[str] = None
+        if client_id is not None:
+            resolved_client_id = client_id.strip() if isinstance(client_id, str) else ""
+            if not resolved_client_id:
+                raise ValueError("client_id cannot be empty.")
+            if resolved_client_id == DEFAULT_CLIENT_ID:
+                raise ValueError("Cannot use reserved 'legacy' namespace for client-scoped fact extraction.")
+
+        # Scope deduplication by owner so identical utterances from Client A and Client B extract independently
+        owner_bucket = resolved_client_id or DEFAULT_CLIENT_ID
+        turn_key = f"{owner_bucket}:{clean_user[:64]}_{len(clean_user)}"
+        with self._state_lock:
+            if turn_key in self._processed_turns:
+                return []
 
         # Only extract from USER message (Source Direction requirement!)
         try:
@@ -584,21 +601,29 @@ class FactExtractor:
                             "source_text": cand.source_text,
                             "extracted_at": time.time(),
                         },
+                        client_id=resolved_client_id,
                     )
                     saved_candidates.append(cand)
                 except Exception as e:
                     logger.warning(f"Could not upsert extracted memory {cand.key}: {e}")
 
-        self._processed_turns.add(turn_key)
+        with self._state_lock:
+            self._processed_turns.add(turn_key)
         return saved_candidates
 
-    def process_turn_async(self, user_message: str, assistant_message: str):
+    def process_turn_async(
+        self,
+        user_message: str,
+        assistant_message: str,
+        client_id: Optional[str] = None,
+    ):
         """Asynchronously submit conversation turn for background fact extraction.
-        
-        Guarantees that user-facing voice/LLM response loop is never blocked.
+
+        Guarantees that user-facing voice/LLM response loop is never blocked
+        and propagates owner client_id so extracted memories stay client-isolated.
         """
         try:
-            return self._executor.submit(self.process_turn, user_message, assistant_message)
+            return self._executor.submit(self.process_turn, user_message, assistant_message, client_id)
         except Exception as e:
             logger.warning(f"Could not submit async fact extraction: {e}")
             return None

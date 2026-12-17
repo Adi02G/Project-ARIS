@@ -62,6 +62,8 @@ def parse_client_keys_source(raw_keys: Any) -> List[Tuple[str, ClientIdentity]]:
             client_type = str(meta.get("client_type") or "api_client").strip()
             if not secret_val or not client_id:
                 raise ValueError("Client credential entry requires non-empty key and client_id.")
+            if client_id == "legacy":
+                raise ValueError("client_id 'legacy' is reserved and cannot be used for API credentials.")
             if client_type not in EXTENDED_TYPE_SCOPES and "scopes" not in meta:
                 raise ValueError(f"Unknown client_type '{client_type}' without explicit scopes.")
             raw_scopes = meta.get("scopes")
@@ -99,8 +101,8 @@ def parse_device_keys_source(raw_keys: Any) -> List[Tuple[str, ClientIdentity]]:
         if isinstance(val, str):
             device_id = str(k or "").strip()
             token = val.strip()
-            if not validate_device_id_format(device_id) or not token:
-                raise ValueError("ARIS_DEVICE_KEYS string mapping requires valid device_id and non-empty token.")
+            if not validate_device_id_format(device_id) or not token or device_id == "legacy":
+                raise ValueError("ARIS_DEVICE_KEYS string mapping requires valid non-legacy device_id and non-empty token.")
             entries.append(
                 (
                     token,

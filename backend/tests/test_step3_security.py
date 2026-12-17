@@ -230,6 +230,60 @@ class TestStep3DatabaseAndTicketUnit(unittest.TestCase):
         _, id1_again = store.get_or_issue_loopback_principal(tok1)
         self.assertEqual(id1_again.client_id, id1.client_id)
 
+    def test_fact_extractor_cross_client_isolation_and_orchestrator_propagation(self):
+        from memory.fact_extractor import FactExtractor
+
+        with tempfile.TemporaryDirectory(prefix="aris_fact_iso_") as tmp_dir:
+            bridge, store, mem_mgr = _build_isolated_bridge(tmp_dir)
+            extractor = FactExtractor(memory_manager=mem_mgr)
+            bridge._orchestrator.fact_extractor = extractor
+            try:
+                # Direct async extraction isolates owners even for identical preference text
+                f_alice = extractor.process_turn_async(
+                    "My name is Alice. My favorite color is blue.",
+                    "Nice to meet you, Alice.",
+                    client_id="web-alice",
+                )
+                f_bob = extractor.process_turn_async(
+                    "My name is Bob. My favorite color is blue.",
+                    "Nice to meet you, Bob.",
+                    client_id="web-bob",
+                )
+                saved_a = f_alice.result(timeout=5.0)
+                saved_b = f_bob.result(timeout=5.0)
+                self.assertEqual({c.key for c in saved_a}, {"name", "favorite_color"})
+                self.assertEqual({c.key for c in saved_b}, {"name", "favorite_color"})
+
+                # End-to-end Orchestrator async extraction propagates client_id cleanly
+                bridge._orchestrator.handle_request(
+                    "My hometown is Kyoto.",
+                    session_id="alice-fact-sess",
+                    client_id="web-alice",
+                    client_type="web",
+                )
+                extractor.close(wait=True)
+
+                alice_mems = {m.key: (m.value, m.client_id) for m in mem_mgr.list_memories(client_id="web-alice")}
+                bob_mems = {m.key: (m.value, m.client_id) for m in mem_mgr.list_memories(client_id="web-bob")}
+                legacy_mems = mem_mgr.list_memories(client_id="legacy")
+
+                self.assertEqual(alice_mems["name"], ("Alice", "web-alice"))
+                self.assertEqual(alice_mems["city"], ("Kyoto", "web-alice"))
+                self.assertEqual(bob_mems["name"], ("Bob", "web-bob"))
+                self.assertNotIn("city", bob_mems)
+                self.assertEqual(legacy_mems, [])
+
+                # Cross-client context builder must never leak Alice's extracted city to Bob
+                bob_ctx = mem_mgr.build_context(include_conversation=False, include_memories=True, client_id="web-bob")
+                self.assertNotIn("Alice", bob_ctx)
+                self.assertNotIn("Kyoto", bob_ctx)
+
+                # Legacy namespace explicitly rejected for client-scoped fact extraction
+                with self.assertRaises(ValueError):
+                    extractor.process_turn("My name is Mallory.", "Hi.", client_id="legacy")
+            finally:
+                bridge.shutdown()
+
 
 class TestStep3ConnectionManagerAndTelemetry(unittest.IsolatedAsyncioTestCase):
     """Tests duplicate WS rejection, old-socket safe disconnect, and telemetry validation."""
