@@ -1,0 +1,186 @@
+{
+  "metadata": {
+    "timestamp_local": "2026-12-18 21:41:40",
+    "python_version": "3.13.5",
+    "voice_model": "piper/en_GB-semaine-medium.onnx",
+    "audio_format": "RIFF WAV, mono, 16-bit int16, 22050 Hz",
+    "step0_baseline_comparison": {
+      "step0_short_6_words_median_ms": 2535.291,
+      "step0_short_6_words_p95_ms": 3456.583,
+      "step0_medium_29_words_median_ms": 2676.389,
+      "step0_medium_29_words_p95_ms": 4534.163,
+      "step0_e2e_chat_speak_false_median_ms": 300.551,
+      "step0_e2e_chat_speak_true_median_ms": 2713.354,
+      "step0_e2e_chat_speak_true_p95_ms": 2861.288
+    }
+  },
+  "piper_persistent": {
+    "rss_before_load_mb": 154.52,
+    "rss_after_cold_load_mb": 257.87,
+    "rss_after_40_warm_calls_mb": 260.55,
+    "cold_first_synthesis": {
+      "wall_ms": 2853.285,
+      "cpu_ms": 4437.5,
+      "wav_bytes": 89132
+    },
+    "warm_6_words_n20": {
+      "n": 20,
+      "min_ms": 93.003,
+      "median_ms": 122.322,
+      "mean_ms": 124.018,
+      "p95_ms": 143.905,
+      "max_ms": 182.285,
+      "samples_ms": [
+        122.32,
+        122.635,
+        124.484,
+        143.905,
+        116.766,
+        123.802,
+        116.642,
+        122.323,
+        182.285,
+        115.842,
+        131.899,
+        116.363,
+        99.421,
+        132.618,
+        93.003,
+        113.144,
+        127.801,
+        139.767,
+        117.403,
+        117.937
+      ],
+      "wav_bytes": 89644,
+      "warmup": 3
+    },
+    "warm_29_words_n20": {
+      "n": 20,
+      "min_ms": 599.053,
+      "median_ms": 735.816,
+      "mean_ms": 726.648,
+      "p95_ms": 784.779,
+      "max_ms": 812.546,
+      "samples_ms": [
+        750.541,
+        702.555,
+        760.1,
+        731.695,
+        709.814,
+        773.169,
+        754.556,
+        757.027,
+        646.36,
+        689.597,
+        599.053,
+        740.337,
+        691.152,
+        752.049,
+        784.779,
+        812.546,
+        739.938,
+        719.802,
+        689.225,
+        728.668
+      ],
+      "wav_bytes": 559660,
+      "warmup": 3
+    },
+    "warm_40_calls_cpu_total_ms": 66953.125
+  },
+  "concurrent_and_e2e": {
+    "concurrent_4_tts_batch_n5": {
+      "n": 5,
+      "min_ms": 417.567,
+      "median_ms": 437.502,
+      "mean_ms": 440.372,
+      "p95_ms": 470.622,
+      "max_ms": 470.622,
+      "samples_ms": [
+        470.622,
+        417.567,
+        433.652,
+        437.502,
+        442.517
+      ]
+    },
+    "concurrent_effective_per_item_ms": {
+      "n": 5,
+      "min_ms": 104.392,
+      "median_ms": 109.376,
+      "mean_ms": 110.093,
+      "p95_ms": 117.656,
+      "max_ms": 117.656,
+      "samples_ms": [
+        117.656,
+        104.392,
+        108.413,
+        109.376,
+        110.629
+      ]
+    },
+    "e2e_chat_speak_false_n20": {
+      "n": 20,
+      "min_ms": 103.851,
+      "median_ms": 121.416,
+      "mean_ms": 136.938,
+      "p95_ms": 204.342,
+      "max_ms": 212.28,
+      "samples_ms": [
+        150.61,
+        108.45,
+        110.282,
+        124.863,
+        103.851,
+        142.888,
+        120.777,
+        117.021,
+        170.649,
+        107.162,
+        212.28,
+        108.097,
+        112.456,
+        122.054,
+        135.381,
+        193.558,
+        204.342,
+        116.511,
+        170.383,
+        107.136
+      ],
+      "warmup": 3
+    },
+    "e2e_chat_speak_true_n20": {
+      "n": 20,
+      "min_ms": 166.465,
+      "median_ms": 341.978,
+      "mean_ms": 315.472,
+      "p95_ms": 425.303,
+      "max_ms": 464.207,
+      "samples_ms": [
+        376.022,
+        464.207,
+        363.901,
+        349.575,
+        239.905,
+        339.143,
+        377.582,
+        285.313,
+        396.385,
+        241.228,
+        370.404,
+        425.303,
+        344.814,
+        207.653,
+        227.135,
+        387.937,
+        213.306,
+        275.117,
+        258.036,
+        166.465
+      ],
+      "warmup": 3
+    }
+  }
+}

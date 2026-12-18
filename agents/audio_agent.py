@@ -8,6 +8,7 @@ Encapsulates:
 5. Wake-word detection (openwakeword)
 """
 
+from collections import OrderedDict
 import io
 import json
 import math
@@ -185,6 +186,228 @@ def resolve_piper_voice_config_path(
         raise InvalidVoiceModelError("Piper voice configuration path is not a regular file.")
 
     return resolved_config
+
+
+try:
+    from piper import PiperConfig as _PiperConfigRuntime
+    from piper import PiperVoice as _PiperVoiceRuntime
+    from piper.voice import ESPEAK_DATA_DIR as _PIPER_ESPEAK_DATA_DIR
+    import onnxruntime as _ort_runtime
+
+    _DEFAULT_PIPER_VOICE_CLASS = _PiperVoiceRuntime
+    _DEFAULT_PIPER_LOAD_FN = getattr(_PiperVoiceRuntime.load, "__func__", _PiperVoiceRuntime.load)
+except Exception:
+    _PiperVoiceRuntime = None
+    _PiperConfigRuntime = None
+    _PIPER_ESPEAK_DATA_DIR = None
+    _ort_runtime = None
+    _DEFAULT_PIPER_VOICE_CLASS = None
+    _DEFAULT_PIPER_LOAD_FN = None
+
+
+def _load_piper_voice_instance(resolved_model: Path, resolved_config: Optional[Path]) -> Any:
+    """Load PiperVoice with bounded ORT CPU memory arena to prevent multi-hundred-MB RSS creep."""
+    current_load_fn = getattr(getattr(_PiperVoiceRuntime, "load", None), "__func__", getattr(_PiperVoiceRuntime, "load", None))
+    if (
+        _PiperVoiceRuntime is _DEFAULT_PIPER_VOICE_CLASS
+        and current_load_fn is _DEFAULT_PIPER_LOAD_FN
+        and _PiperConfigRuntime is not None
+        and _ort_runtime is not None
+        and _PIPER_ESPEAK_DATA_DIR is not None
+        and resolved_config is not None
+    ):
+        with open(resolved_config, "r", encoding="utf-8") as cfg_fp:
+            cfg_dict = json.load(cfg_fp)
+        sess_opts = _ort_runtime.SessionOptions()
+        sess_opts.enable_cpu_mem_arena = False
+        sess_opts.enable_mem_pattern = True
+        sess_opts.intra_op_num_threads = min(4, max(1, os.cpu_count() or 2))
+        session = _ort_runtime.InferenceSession(
+            str(resolved_model),
+            sess_options=sess_opts,
+            providers=["CPUExecutionProvider"],
+        )
+        return _PiperVoiceRuntime(
+            config=_PiperConfigRuntime.from_dict(cfg_dict),
+            session=session,
+            espeak_data_dir=Path(_PIPER_ESPEAK_DATA_DIR),
+            download_dir=resolved_model.parent,
+        )
+
+    return _PiperVoiceRuntime.load(
+        str(resolved_model),
+        config_path=str(resolved_config) if resolved_config is not None else None,
+        use_cuda=False,
+    )
+
+
+class _CachedPiperVoice:
+    """Thread-safe holder for a persistent in-process PiperVoice model."""
+
+    def __init__(
+        self,
+        model_path: Path,
+        sample_rate: int,
+        voice: Any,
+        mtime_ns: int,
+        size: int,
+    ) -> None:
+        self.model_path = model_path
+        self.sample_rate = sample_rate
+        self.voice = voice
+        self.mtime_ns = mtime_ns
+        self.size = size
+        self.infer_lock = threading.Lock()
+
+
+class PiperSynthesizerPool:
+    """Persistent, path-validated, bounded in-process Piper ONNX voice cache."""
+
+    def __init__(self, max_voices: int = 4, max_pending: int = 8) -> None:
+        self._max_voices = max(1, int(max_voices))
+        self._max_pending = max(1, int(max_pending))
+        self._lock = threading.RLock()
+        self._queue_lock = threading.Lock()
+        self._pending_count = 0
+        self._voices: "OrderedDict[str, _CachedPiperVoice]" = OrderedDict()
+
+    @property
+    def cached_voice_count(self) -> int:
+        with self._lock:
+            return len(self._voices)
+
+    def get_or_load_voice(
+        self,
+        voice_model: Optional[str] = None,
+        *,
+        models_dir: Optional[Path] = None,
+        allowlist: Optional[Iterable[str]] = None,
+    ) -> Optional[_CachedPiperVoice]:
+        """Validate path every call, then return a cached or freshly loaded PiperVoice."""
+        resolved_model = resolve_piper_voice_model(
+            voice_model,
+            models_dir=models_dir,
+            allowlist=allowlist,
+        )
+        resolved_config = resolve_piper_voice_config_path(
+            voice_model,
+            models_dir=models_dir,
+            allowlist=allowlist,
+        )
+
+        if _PiperVoiceRuntime is None:
+            return None
+
+        try:
+            stat = resolved_model.stat()
+            mtime_ns = int(stat.st_mtime_ns)
+            size = int(stat.st_size)
+        except OSError as exc:
+            raise InvalidVoiceModelError("Approved Piper voice model file is unavailable.") from exc
+
+        key = str(resolved_model)
+        with self._lock:
+            cached = self._voices.get(key)
+            if cached is not None and cached.mtime_ns == mtime_ns and cached.size == size:
+                self._voices.move_to_end(key)
+                return cached
+
+            sample_rate = AudioAgent.get_voice_model_sample_rate(
+                voice_model,
+                default_rate=22050,
+                models_dir=models_dir,
+                allowlist=allowlist,
+            )
+            voice_obj = _load_piper_voice_instance(resolved_model, resolved_config)
+            entry = _CachedPiperVoice(
+                model_path=resolved_model,
+                sample_rate=sample_rate,
+                voice=voice_obj,
+                mtime_ns=mtime_ns,
+                size=size,
+            )
+            self._voices[key] = entry
+            self._voices.move_to_end(key)
+            while len(self._voices) > self._max_voices:
+                self._voices.popitem(last=False)
+            return entry
+
+    def synthesize_pcm(
+        self,
+        clean_text: str,
+        voice_model: Optional[str] = None,
+        *,
+        timeout: float = 15.0,
+        cancel_event: Optional[threading.Event] = None,
+        models_dir: Optional[Path] = None,
+        allowlist: Optional[Iterable[str]] = None,
+    ) -> Optional[tuple[bytes, int]]:
+        """Synthesize sanitized text into (pcm_int16_bytes, sample_rate) via cached PiperVoice."""
+        entry = self.get_or_load_voice(
+            voice_model,
+            models_dir=models_dir,
+            allowlist=allowlist,
+        )
+        if entry is None:
+            return None
+
+        if cancel_event is not None and cancel_event.is_set():
+            return b"", entry.sample_rate
+
+        with self._queue_lock:
+            if self._pending_count >= self._max_pending:
+                return b"", entry.sample_rate
+            self._pending_count += 1
+
+        try:
+            deadline = time.monotonic() + max(0.5, float(timeout))
+            acquired = False
+            while time.monotonic() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    return b"", entry.sample_rate
+                wait_slice = min(0.05, max(0.005, deadline - time.monotonic()))
+                if entry.infer_lock.acquire(timeout=wait_slice):
+                    acquired = True
+                    break
+
+            if not acquired:
+                return b"", entry.sample_rate
+
+            try:
+                pcm_parts = bytearray()
+                for chunk in entry.voice.synthesize(clean_text):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return b"", entry.sample_rate
+                    if time.monotonic() > deadline:
+                        return b"", entry.sample_rate
+                    chunk_bytes = getattr(chunk, "audio_int16_bytes", b"")
+                    if chunk_bytes:
+                        pcm_parts.extend(chunk_bytes)
+                return bytes(pcm_parts), entry.sample_rate
+            finally:
+                entry.infer_lock.release()
+        finally:
+            with self._queue_lock:
+                self._pending_count = max(0, self._pending_count - 1)
+
+    def clear(self) -> None:
+        """Release all cached PiperVoice model sessions."""
+        with self._lock:
+            self._voices.clear()
+
+
+_PIPER_POOL = PiperSynthesizerPool()
+
+
+def preload_piper_voice(voice_model: Optional[str] = None) -> bool:
+    """Validate and preload an approved Piper voice model into the persistent pool."""
+    entry = _PIPER_POOL.get_or_load_voice(voice_model)
+    return entry is not None
+
+
+def shutdown_piper_pool() -> None:
+    """Release cached persistent PiperVoice instances cleanly on shutdown."""
+    _PIPER_POOL.clear()
 
 
 class AudioAgent:
@@ -458,6 +681,76 @@ class AudioAgent:
         with self.audio_output_lock:
             resolved_model = resolve_piper_voice_model(self.voice_model)
             print(f"[AUDIO_AGENT] Piper speaking: '{clean}'", flush=True)
+
+            try:
+                pcm_result = _PIPER_POOL.synthesize_pcm(
+                    clean,
+                    voice_model=self.voice_model,
+                    timeout=30.0,
+                )
+            except Exception:
+                pcm_result = None
+
+            if pcm_result is not None:
+                pcm_bytes, _sample_rate = pcm_result
+                if not pcm_bytes:
+                    return False
+                try:
+                    try:
+                        device_info = sd.query_devices(kind="output")
+                        native_rate = int(device_info["default_samplerate"])
+                    except Exception:
+                        native_rate = 48000
+
+                    PIPER_RATE = 22050
+                    use_native_rate = False
+                    try:
+                        sd.check_output_settings(device=None, samplerate=PIPER_RATE)
+                    except Exception:
+                        use_native_rate = True
+
+                    target_rate = native_rate if use_native_rate else PIPER_RATE
+                    with sd.RawOutputStream(
+                        samplerate=target_rate,
+                        channels=1,
+                        dtype="int16",
+                        device=None,
+                        latency="low",
+                        blocksize=2048,
+                    ) as stream:
+                        offset = 0
+                        chunk_bytes_len = 4096
+                        while offset < len(pcm_bytes):
+                            if interrupt_check and interrupt_check():
+                                print("[AUDIO_AGENT] Speech playback interrupted.", flush=True)
+                                break
+                            if self._external_interrupt_check and self._external_interrupt_check():
+                                print("[AUDIO_AGENT] External interrupt triggered.", flush=True)
+                                break
+                            slice_bytes = pcm_bytes[offset : offset + chunk_bytes_len]
+                            offset += chunk_bytes_len
+                            audio_chunk = np.frombuffer(slice_bytes, dtype=np.int16)
+                            if len(audio_chunk) > 0:
+                                vol = int(np.max(np.abs(audio_chunk)))
+                                self.current_volume = vol
+                                if volume_callback:
+                                    volume_callback(vol)
+                                if use_native_rate:
+                                    num_samples = int(len(audio_chunk) * (native_rate / PIPER_RATE))
+                                    audio_chunk = scipy.signal.resample(audio_chunk, num_samples).astype(np.int16)
+                                stream.write(audio_chunk.tobytes())
+                                with self.tts_queue_lock:
+                                    self._last_tts_progress_time = time.monotonic()
+                        time.sleep(0.3)
+                    return True
+                except Exception as e:
+                    print(f"[AUDIO_AGENT ERROR] TTS playback failed: {e}", flush=True)
+                    return False
+                finally:
+                    self.current_volume = 0
+                    if volume_callback:
+                        volume_callback(0)
+
             piper_bin = self._find_piper_binary()
 
             try:
@@ -1120,27 +1413,13 @@ def synthesize_wav(
     voice_model: str = "piper/en_GB-semaine-medium.onnx",
     output_path: Optional[str] = None,
     timeout: float = 15.0,
+    cancel_event: Optional[threading.Event] = None,
+    use_subprocess: bool = False,
 ) -> bytes:
     """Synthesize text via Piper into standard WAV bytes without opening audio hardware.
 
-    Headless speech synthesis designed for server endpoints, test doubles, and network delivery.
-    Does not initialize sounddevice, query PortAudio devices, or touch physical speakers.
-
-    Audio Specifications:
-        - Container: Standard RIFF WAVE (audio/wav)
-        - Format: Linear PCM (WAVE_FORMAT_PCM = 0x0001)
-        - Channels: 1 (Mono)
-        - Sample Depth: 16-bit signed integer (little-endian, 2 bytes per sample)
-        - Sample Rate: Native voice model rate (22,050 Hz for en_GB-semaine-medium)
-
-    Args:
-        text: Input text string to synthesize.
-        voice_model: Path to Piper ONNX voice model file.
-        output_path: Optional file path to write the generated WAV bytes to.
-        timeout: Maximum execution time in seconds before terminating the subprocess.
-
-    Returns:
-        bytes: Complete, valid WAV file bytes on success, or b"" on empty input or error.
+    Uses the persistent in-process Piper ONNX runtime when available to avoid per-turn
+    subprocess and model-load overhead, with bounded validation-preserving subprocess fallback.
     """
     if not text or not isinstance(text, str):
         return b""
@@ -1150,51 +1429,75 @@ def synthesize_wav(
         return b""
 
     resolved_model = resolve_piper_voice_model(voice_model)
-
-    piper_bin = AudioAgent._find_piper_binary()
-    if not os.path.exists(piper_bin) and not shutil.which(piper_bin):
-        print(f"[AUDIO_AGENT ERROR] Piper binary not found at '{piper_bin}'", flush=True)
-        return b""
-
     sample_rate = AudioAgent.get_voice_model_sample_rate(voice_model, default_rate=22050)
 
-    cmd = [piper_bin, "--model", str(resolved_model), "--output-raw"]
-    piper_env = os.environ.copy()
-    piper_env.setdefault("OPENBLAS_NUM_THREADS", "1")
-    piper_env.setdefault("OMP_NUM_THREADS", "1")
-    proc = None
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=piper_env,
-        )
-        stdout_data, stderr_data = proc.communicate(
-            input=clean.encode("utf-8") + b"\n",
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        print(f"[AUDIO_AGENT WARNING] Piper synthesis timed out after {timeout}s", flush=True)
-        if proc:
-            AudioAgent._reap_process(proc, timeout=0.5)
-        return b""
-    except Exception as e:
-        print(f"[AUDIO_AGENT ERROR] Headless Piper execution failed: {e}", flush=True)
-        if proc:
-            AudioAgent._reap_process(proc, timeout=0.5)
-        return b""
-    finally:
-        if proc and proc.poll() is None:
-            AudioAgent._reap_process(proc, timeout=0.5)
-
-    if proc.returncode != 0:
-        err_msg = stderr_data.decode("utf-8", errors="replace").strip() if stderr_data else ""
-        print(f"[AUDIO_AGENT ERROR] Piper exited with code {proc.returncode}: {err_msg}", flush=True)
+    if cancel_event is not None and cancel_event.is_set():
         return b""
 
-    if not stdout_data:
+    stdout_data = b""
+    used_inprocess = False
+    if not use_subprocess:
+        try:
+            pcm_res = _PIPER_POOL.synthesize_pcm(
+                clean,
+                voice_model=voice_model,
+                timeout=timeout,
+                cancel_event=cancel_event,
+            )
+            if pcm_res is not None:
+                stdout_data, sample_rate = pcm_res
+                used_inprocess = True
+        except InvalidVoiceModelError:
+            raise
+        except Exception as e:
+            print(f"[AUDIO_AGENT WARNING] In-process Piper synthesis fallback to CLI: {e}", flush=True)
+
+    if not used_inprocess:
+        piper_bin = AudioAgent._find_piper_binary()
+        if not os.path.exists(piper_bin) and not shutil.which(piper_bin):
+            print(f"[AUDIO_AGENT ERROR] Piper binary not found at '{piper_bin}'", flush=True)
+            return b""
+
+        if cancel_event is not None and cancel_event.is_set():
+            return b""
+
+        cmd = [piper_bin, "--model", str(resolved_model), "--output-raw"]
+        piper_env = os.environ.copy()
+        piper_env.setdefault("OPENBLAS_NUM_THREADS", "1")
+        piper_env.setdefault("OMP_NUM_THREADS", "1")
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=piper_env,
+            )
+            stdout_data, stderr_data = proc.communicate(
+                input=clean.encode("utf-8") + b"\n",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            print(f"[AUDIO_AGENT WARNING] Piper synthesis timed out after {timeout}s", flush=True)
+            if proc:
+                AudioAgent._reap_process(proc, timeout=0.5)
+            return b""
+        except Exception as e:
+            print(f"[AUDIO_AGENT ERROR] Headless Piper execution failed: {e}", flush=True)
+            if proc:
+                AudioAgent._reap_process(proc, timeout=0.5)
+            return b""
+        finally:
+            if proc and proc.poll() is None:
+                AudioAgent._reap_process(proc, timeout=0.5)
+
+        if proc.returncode != 0:
+            err_msg = stderr_data.decode("utf-8", errors="replace").strip() if stderr_data else ""
+            print(f"[AUDIO_AGENT ERROR] Piper exited with code {proc.returncode}: {err_msg}", flush=True)
+            return b""
+
+    if (cancel_event is not None and cancel_event.is_set()) or not stdout_data:
         return b""
 
     wav_buffer = io.BytesIO()
@@ -1206,7 +1509,7 @@ def synthesize_wav(
 
     wav_bytes = wav_buffer.getvalue()
 
-    if output_path:
+    if output_path and not (cancel_event is not None and cancel_event.is_set()):
         try:
             out_dir = os.path.dirname(os.path.abspath(output_path))
             if out_dir:

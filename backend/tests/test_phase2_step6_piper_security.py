@@ -231,11 +231,12 @@ class TestPhase2Step6PiperSecurity(unittest.TestCase):
             popen_mock.assert_not_called()
 
     def test_10_default_piper_voice_and_11_normal_tts_output(self):
-        """Default voice and approved bare/relative forms synthesize valid WAV output via mocked Popen."""
+        """Default voice and approved bare/relative forms synthesize valid WAV via in-process or Popen fallback."""
         with mock.patch("agents.audio_agent.subprocess.Popen", return_value=_FakePopenProc()) as popen_mock:
-            wav_default = synthesize_wav("Hello ARIS default.")
-            wav_rel = synthesize_wav("Hello ARIS relative.", voice_model="piper/en_GB-semaine-medium.onnx")
-            wav_bare = synthesize_wav("Hello ARIS bare.", voice_model="en_GB-semaine-medium.onnx")
+            # Explicit subprocess fallback path verifies CLI model path resolution & containment
+            wav_default = synthesize_wav("Hello ARIS default.", use_subprocess=True)
+            wav_rel = synthesize_wav("Hello ARIS relative.", voice_model="piper/en_GB-semaine-medium.onnx", use_subprocess=True)
+            wav_bare = synthesize_wav("Hello ARIS bare.", voice_model="en_GB-semaine-medium.onnx", use_subprocess=True)
 
             self.assertEqual(popen_mock.call_count, 3)
             for call_args in popen_mock.call_args_list:
@@ -249,6 +250,12 @@ class TestPhase2Step6PiperSecurity(unittest.TestCase):
                     self.assertEqual(wf.getsampwidth(), 2)
                     self.assertEqual(wf.getframerate(), 22050)
                     self.assertGreater(wf.getnframes(), 0)
+
+            # Default persistent in-process path succeeds without spawning subprocesses
+            popen_mock.reset_mock()
+            wav_inproc = synthesize_wav("Hello ARIS persistent.")
+            self.assertTrue(wav_inproc.startswith(b"RIFF"))
+            popen_mock.assert_not_called()
 
         # Verify AudioService default initialization & synthesis reject unsafe config and allow default
         with self.assertRaises(InvalidVoiceModelError):
@@ -289,7 +296,7 @@ class TestPhase2Step6HttpSynthesisSecurity(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(resp.headers["content-type"], "audio/wav")
                     self.assertTrue(resp.content.startswith(b"RIFF"))
 
-                self.assertEqual(popen_mock.call_count, 3)
+                popen_mock.assert_not_called()
 
                 # 2. Malicious / unapproved inputs rejected cleanly (422 or 400) without calling Popen or leaking paths
                 popen_mock.reset_mock()

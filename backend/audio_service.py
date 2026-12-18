@@ -2,7 +2,9 @@
 
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import inspect
 import logging
 import secrets
 import threading
@@ -12,7 +14,9 @@ from typing import Optional
 from agents.audio_agent import (
     AudioAgent,
     DEFAULT_PIPER_VOICE_MODEL,
+    preload_piper_voice,
     resolve_piper_voice_model,
+    shutdown_piper_pool,
     synthesize_wav,
     validate_piper_voice_model_input,
 )
@@ -96,6 +100,7 @@ class AudioService:
         audio_agent: Optional[AudioAgent] = None,
         voice_model: str = DEFAULT_PIPER_VOICE_MODEL,
         cache: Optional[AudioCache] = None,
+        max_queued_tts: int = 8,
     ) -> None:
         self._audio_agent = audio_agent
         filename = validate_piper_voice_model_input(voice_model)
@@ -103,12 +108,34 @@ class AudioService:
         self._cache = cache or AudioCache()
         self._stt_lock = asyncio.Lock()
         self._tts_lock = asyncio.Lock()
+        self._tts_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aris-tts")
+        self._tts_queue_lock = threading.Lock()
+        self._tts_pending = 0
+        self._max_queued_tts = max(1, int(max_queued_tts))
+        self._closed = False
+        self._sample_rate: Optional[int] = None
 
-    def initialize(self) -> None:
+    def initialize(self, preload_tts: bool = False) -> None:
         resolve_piper_voice_model(self._voice_model)
         if self._audio_agent is None:
             self._audio_agent = AudioAgent(voice_model=self._voice_model)
-        logger.info("AudioService ready (voice_model=%s)", self._voice_model)
+        self._sample_rate = AudioAgent.get_voice_model_sample_rate(self._voice_model, default_rate=22050)
+        if preload_tts:
+            try:
+                preload_piper_voice(self._voice_model)
+            except Exception as exc:
+                logger.warning("Persistent Piper preload skipped cleanly: %s", exc)
+        logger.info("AudioService ready (voice_model=%s, preload_tts=%s)", self._voice_model, preload_tts)
+
+    def shutdown(self) -> None:
+        """Cleanly shut down bounded TTS worker and release persistent voice instances."""
+        self._closed = True
+        try:
+            self._tts_executor.shutdown(wait=True, cancel_futures=True)
+        except Exception as exc:
+            logger.debug("TTS executor shutdown warning: %s", exc)
+        shutdown_piper_pool()
+        self._cache.clear()
 
     @property
     def cache(self) -> AudioCache:
@@ -131,20 +158,52 @@ class AudioService:
         text: str,
         owner_client_id: str = "",
         session_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Optional[CachedAudio]:
-        """Synthesize text via Piper TTS and cache WAV bytes bound to owner/session."""
+        """Synthesize text via persistent Piper TTS on a bounded worker and cache WAV bytes."""
         clean_text = (text or "").strip()
-        if not clean_text:
+        if not clean_text or self._closed:
             return None
-        async with self._tts_lock:
-            wav_bytes = await asyncio.to_thread(
-                synthesize_wav,
-                clean_text,
-                self._voice_model,
-            )
-        if not wav_bytes:
+
+        active_cancel = cancel_event or threading.Event()
+        if active_cancel.is_set():
             return None
-        sample_rate = AudioAgent.get_voice_model_sample_rate(self._voice_model, default_rate=22050)
+
+        with self._tts_queue_lock:
+            if self._closed or self._tts_pending >= self._max_queued_tts:
+                logger.warning("TTS synthesis queue full/closed (%d/%d); skipping.", self._tts_pending, self._max_queued_tts)
+                return None
+            self._tts_pending += 1
+
+        def _run_synth() -> bytes:
+            try:
+                sig = inspect.signature(synthesize_wav)
+                if "cancel_event" in sig.parameters:
+                    return synthesize_wav(clean_text, self._voice_model, cancel_event=active_cancel)
+            except (TypeError, ValueError):
+                pass
+            return synthesize_wav(clean_text, self._voice_model)
+
+        wav_bytes = b""
+        try:
+            loop = asyncio.get_running_loop()
+            async with self._tts_lock:
+                if active_cancel.is_set() or self._closed:
+                    return None
+                wav_bytes = await loop.run_in_executor(self._tts_executor, _run_synth)
+        except asyncio.CancelledError:
+            active_cancel.set()
+            raise
+        except RuntimeError:
+            return None
+        finally:
+            with self._tts_queue_lock:
+                self._tts_pending = max(0, self._tts_pending - 1)
+
+        if not wav_bytes or active_cancel.is_set() or self._closed:
+            return None
+        sample_rate = self._sample_rate or AudioAgent.get_voice_model_sample_rate(self._voice_model, default_rate=22050)
+        self._sample_rate = sample_rate
         return self._cache.put(
             wav_bytes=wav_bytes,
             sample_rate=sample_rate,

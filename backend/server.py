@@ -9,13 +9,16 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("MKL_DISABLE_FAST_MM", "1")
 
 import argparse
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
+import inspect
 import json
 import math
 from pathlib import Path
 import secrets
 import sys
+import threading
 import time
 from typing import Any, Dict, FrozenSet, List, Optional
 
@@ -257,11 +260,13 @@ def create_app(
         if auto_initialize_bridge:
             try:
                 aris_bridge.initialize()
-                aud_svc.initialize()
+                aud_svc.initialize(preload_tts=True)
             except Exception as exc:
                 logger.exception("Failed to initialize ARIS backend components: %s", exc)
         yield
         logger.info("Shutting down ARIS backend...")
+        if hasattr(aud_svc, "shutdown"):
+            aud_svc.shutdown()
         aris_bridge.shutdown()
 
     app = FastAPI(
@@ -622,17 +627,43 @@ def create_app(
         speak: bool = True,
         owner_client_id: str = "",
         session_id: Optional[str] = None,
+        request: Optional[Request] = None,
     ) -> Optional[str]:
         if not speak or not text or not aud_svc.ready:
             return None
+        if request is not None:
+            try:
+                if await request.is_disconnected():
+                    return None
+            except Exception:
+                pass
+        cancel_ev = threading.Event()
         try:
+            synth_kwargs: Dict[str, Any] = {
+                "owner_client_id": owner_client_id,
+                "session_id": session_id,
+            }
+            try:
+                if "cancel_event" in inspect.signature(aud_svc.synthesize_to_cache).parameters:
+                    synth_kwargs["cancel_event"] = cancel_ev
+            except (TypeError, ValueError):
+                pass
             cached = await aud_svc.synthesize_to_cache(
                 text,
-                owner_client_id=owner_client_id,
-                session_id=session_id,
+                **synth_kwargs,
             )
+            if request is not None:
+                try:
+                    if await request.is_disconnected():
+                        cancel_ev.set()
+                        return None
+                except Exception:
+                    pass
             if cached is not None:
                 return f"/api/audio/{cached.audio_id}.wav"
+        except asyncio.CancelledError:
+            cancel_ev.set()
+            raise
         except Exception as exc:
             logger.warning("TTS synthesis skipped after error: %s", exc)
         return None
@@ -720,6 +751,7 @@ def create_app(
         target_web_client_id: Optional[str] = None,
         target_device_id: Optional[str] = None,
         client_scopes: Optional[FrozenSet[str]] = None,
+        request: Optional[Request] = None,
     ):
         logger.info("Incoming chat message: source=%s length=%d has_image=%s", source, len(message), bool(img_path))
         before_media = aris_bridge.get_media_status(client_id=client_id)
@@ -736,6 +768,7 @@ def create_app(
             speak=speak,
             owner_client_id=client_id or "",
             session_id=result.session_id,
+            request=request,
         )
 
         response_event = {
@@ -1035,6 +1068,7 @@ def create_app(
                 speak=req.speak,
                 target_device_id=target_device,
                 client_scopes=identity.scopes,
+                request=request,
             )
         except BridgeError as exc:
             _raise_bridge_http_error(exc)
@@ -1105,6 +1139,7 @@ def create_app(
                 speak=speak,
                 owner_client_id=identity.client_id,
                 session_id=resolved_sid,
+                request=request,
             )
             duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
             await _deliver_turn_outputs(
@@ -1146,6 +1181,7 @@ def create_app(
                 speak=speak,
                 target_device_id=target_device,
                 client_scopes=identity.scopes,
+                request=request,
             )
         except BridgeError as exc:
             _raise_bridge_http_error(exc)
