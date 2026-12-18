@@ -235,6 +235,7 @@ class SystemCamera(CameraInterface):
         import subprocess
 
         target_path = output_path or self.default_path
+        rotated_in_memory = False
         try:
             if shutil.which("rpicam-still"):
                 subprocess.run(
@@ -283,14 +284,28 @@ class SystemCamera(CameraInterface):
                         print("[SYSTEM_CAMERA ERROR] Retry frame read also failed.", flush=True)
                         return None
 
-                # 4. Save frame to disk
+                # 4. Apply exact right-angle rotation in memory (matches PIL CCW convention)
+                norm_rot = self.rotation % 360
+                if norm_rot == 90:
+                    frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                    rotated_in_memory = True
+                elif norm_rot == 180:
+                    frame = cv2.rotate(frame, cv2.ROTATE_180)
+                    rotated_in_memory = True
+                elif norm_rot == 270:
+                    frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+                    rotated_in_memory = True
+                elif norm_rot == 0:
+                    rotated_in_memory = True
+
+                # 5. Save frame to disk once
                 success = cv2.imwrite(target_path, frame)
                 if not success:
                     print(f"[SYSTEM_CAMERA ERROR] Failed to write image to '{target_path}'", flush=True)
                     return None
 
-            # 5. Apply rotation if configured
-            if self.rotation != 0 and os.path.exists(target_path):
+            # 6. Fallback rotation via Pillow only for arbitrary angles or rpicam-still output
+            if not rotated_in_memory and self.rotation != 0 and os.path.exists(target_path):
                 from PIL import Image
 
                 with Image.open(target_path) as img:

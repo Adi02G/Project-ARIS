@@ -5,7 +5,6 @@ import os
 # Bound native BLAS/MKL thread arenas before importing numpy/scipy/ctranslate2
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
-os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("MKL_DISABLE_FAST_MM", "1")
 
 import argparse
@@ -14,6 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 import inspect
 import json
+import logging
 import math
 from pathlib import Path
 import secrets
@@ -57,7 +57,7 @@ from backend.aris_bridge import (
     BridgeUnavailableError,
     load_aris_runtime_config,
 )
-from backend.audio_service import AudioService
+from backend.audio_service import AudioService, STTQueueFullError
 from backend.config import (
     BackendConfig,
     LOOPBACK_HOSTS,
@@ -155,6 +155,22 @@ class SessionHistoryResponse(BaseModel):
     session_id: str
     owner_client_id: str
     turns: List[Dict[str, Any]]
+
+
+def _resolve_preload_stt(raw: Optional[str], default: bool = True) -> bool:
+    """Validate ARIS_PRELOAD_STT boolean string safely (default: True)."""
+    if raw is None or not str(raw).strip():
+        return default
+    clean = str(raw).strip().lower()
+    if clean in ("1", "true", "yes", "on"):
+        return True
+    if clean in ("0", "false", "no", "off"):
+        return False
+    logging.getLogger("aris.backend").warning(
+        "Invalid ARIS_PRELOAD_STT value ignored; using default=%s.",
+        default,
+    )
+    return default
 
 
 def create_app(
@@ -260,7 +276,15 @@ def create_app(
         if auto_initialize_bridge:
             try:
                 aris_bridge.initialize()
-                aud_svc.initialize(preload_tts=True)
+                preload_stt = _resolve_preload_stt(os.environ.get("ARIS_PRELOAD_STT"), default=True)
+                init_sig = inspect.signature(aud_svc.initialize)
+                accepts_preload_stt = "preload_stt" in init_sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in init_sig.parameters.values()
+                )
+                if accepts_preload_stt:
+                    aud_svc.initialize(preload_tts=True, preload_stt=preload_stt)
+                else:
+                    aud_svc.initialize(preload_tts=True)
             except Exception as exc:
                 logger.exception("Failed to initialize ARIS backend components: %s", exc)
         yield
@@ -1091,12 +1115,15 @@ def create_app(
         identity = _require_http_identity(request, allow_mint_loopback=True)
         _require_scope(identity, "transcribe")
         start = time.perf_counter()
-        async with safe_upload_file(
-            file,
-            max_bytes=MAX_AUDIO_UPLOAD_BYTES,
-            validator=validate_audio_content,
-        ) as temp_path:
-            transcript = await aud_svc.transcribe_file(temp_path)
+        try:
+            async with safe_upload_file(
+                file,
+                max_bytes=MAX_AUDIO_UPLOAD_BYTES,
+                validator=validate_audio_content,
+            ) as temp_path:
+                transcript = await aud_svc.transcribe_file(temp_path)
+        except STTQueueFullError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         return {"text": transcript, "duration_ms": duration_ms}
 
@@ -1122,12 +1149,15 @@ def create_app(
             "Transcribing speech...",
         )
 
-        async with safe_upload_file(
-            file,
-            max_bytes=MAX_AUDIO_UPLOAD_BYTES,
-            validator=validate_audio_content,
-        ) as temp_path:
-            transcript = await aud_svc.transcribe_file(temp_path)
+        try:
+            async with safe_upload_file(
+                file,
+                max_bytes=MAX_AUDIO_UPLOAD_BYTES,
+                validator=validate_audio_content,
+            ) as temp_path:
+                transcript = await aud_svc.transcribe_file(temp_path)
+        except STTQueueFullError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         clean_transcript = (transcript or "").strip()
         if not clean_transcript:

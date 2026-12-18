@@ -33,7 +33,153 @@ DEFAULT_WHISPER_INITIAL_PROMPT: str = (
     "Topics: Chief Minister, North Dakota, biology, API."
 )
 DEFAULT_WHISPER_VAD_THRESHOLD: float = 0.70
+DEFAULT_WHISPER_MODEL: str = "tiny.en"
+DEFAULT_WHISPER_COMPUTE_TYPE: str = "int8"
+DEFAULT_WHISPER_BEAM_SIZE: int = 5
+ALLOWED_WHISPER_BEAM_SIZES: frozenset[int] = frozenset({1, 5})
+MIN_WHISPER_CPU_THREADS: int = 1
+MAX_WHISPER_CPU_THREADS: int = 8
 _UNSET_PROMPT = object()
+
+
+def default_whisper_cpu_threads(cpu_count: Optional[int] = None) -> int:
+    """Return default Whisper CPU thread count: min(4, max(1, cpu_count or 2))."""
+    count = os.cpu_count() if cpu_count is None else cpu_count
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        count = 2
+    return min(4, max(1, count))
+
+
+def resolve_whisper_cpu_threads(
+    explicit: Any = None,
+    *,
+    cpu_count: Optional[int] = None,
+) -> int:
+    """Validate and resolve Faster-Whisper CPU thread count in [1, 8]."""
+    default_val = default_whisper_cpu_threads(cpu_count)
+    if explicit is not None:
+        raw: Any = explicit
+        source = "constructor argument 'whisper_cpu_threads'"
+    else:
+        env_raw = os.getenv("ARIS_WHISPER_CPU_THREADS")
+        if env_raw is None or not env_raw.strip():
+            return default_val
+        raw = env_raw.strip()
+        source = "environment variable 'ARIS_WHISPER_CPU_THREADS'"
+
+    if isinstance(raw, bool):
+        print(
+            f"[AUDIO_AGENT WARNING] Invalid boolean value for {source}; using default cpu_threads={default_val}.",
+            flush=True,
+        )
+        return default_val
+
+    if isinstance(raw, int):
+        parsed = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return default_val
+        if not (text.isdigit() or (text.startswith("-") and text[1:].isdigit())):
+            print(
+                f"[AUDIO_AGENT WARNING] Invalid value {raw!r} for {source}; using default cpu_threads={default_val}.",
+                flush=True,
+            )
+            return default_val
+        parsed = int(text)
+    else:
+        print(
+            f"[AUDIO_AGENT WARNING] Invalid type {type(raw).__name__} for {source}; using default cpu_threads={default_val}.",
+            flush=True,
+        )
+        return default_val
+
+    if parsed < MIN_WHISPER_CPU_THREADS or parsed > MAX_WHISPER_CPU_THREADS:
+        print(
+            f"[AUDIO_AGENT WARNING] Out-of-range value {parsed} for {source} "
+            f"(allowed {MIN_WHISPER_CPU_THREADS}..{MAX_WHISPER_CPU_THREADS}); using default cpu_threads={default_val}.",
+            flush=True,
+        )
+        return default_val
+
+    return parsed
+
+
+def resolve_whisper_beam_size(explicit: Any = None) -> int:
+    """Validate and resolve Faster-Whisper beam_size (allowed: 5 default, 1 fast alternative)."""
+    if explicit is not None:
+        raw: Any = explicit
+        source = "constructor argument 'whisper_beam_size'"
+    else:
+        env_raw = os.getenv("ARIS_WHISPER_BEAM_SIZE")
+        if env_raw is None or not env_raw.strip():
+            return DEFAULT_WHISPER_BEAM_SIZE
+        raw = env_raw.strip()
+        source = "environment variable 'ARIS_WHISPER_BEAM_SIZE'"
+
+    if isinstance(raw, bool):
+        print(
+            f"[AUDIO_AGENT WARNING] Invalid boolean value for {source}; using default beam_size={DEFAULT_WHISPER_BEAM_SIZE}.",
+            flush=True,
+        )
+        return DEFAULT_WHISPER_BEAM_SIZE
+
+    if isinstance(raw, int):
+        parsed = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return DEFAULT_WHISPER_BEAM_SIZE
+        if not (text.isdigit() or (text.startswith("-") and text[1:].isdigit())):
+            print(
+                f"[AUDIO_AGENT WARNING] Invalid value {raw!r} for {source}; using default beam_size={DEFAULT_WHISPER_BEAM_SIZE}.",
+                flush=True,
+            )
+            return DEFAULT_WHISPER_BEAM_SIZE
+        parsed = int(text)
+    else:
+        print(
+            f"[AUDIO_AGENT WARNING] Invalid type {type(raw).__name__} for {source}; using default beam_size={DEFAULT_WHISPER_BEAM_SIZE}.",
+            flush=True,
+        )
+        return DEFAULT_WHISPER_BEAM_SIZE
+
+    if parsed not in ALLOWED_WHISPER_BEAM_SIZES:
+        print(
+            f"[AUDIO_AGENT WARNING] Unsupported value {parsed} for {source} "
+            f"(allowed: {sorted(ALLOWED_WHISPER_BEAM_SIZES)}); using default beam_size={DEFAULT_WHISPER_BEAM_SIZE}.",
+            flush=True,
+        )
+        return DEFAULT_WHISPER_BEAM_SIZE
+
+    return parsed
+
+
+def _build_whisper_thread_candidates(configured_threads: int) -> tuple[int, ...]:
+    """Return ordered fallback sequence from configured threads down through 2 and 1."""
+    candidates: List[int] = [configured_threads]
+    for fallback in (2, 1):
+        if fallback < configured_threads and fallback not in candidates:
+            candidates.append(fallback)
+    return tuple(candidates)
+
+
+def _is_thread_count_init_error(exc: Exception) -> bool:
+    """Return True only when a Whisper initialization error appears thread-count related."""
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in ("cpu_threads", "num_threads", "openmp", "omp_", "pthread", "thread pool", "invalid thread", "threads")
+    )
+
+
+def _is_local_cache_miss_error(exc: Exception) -> bool:
+    """Return True when local_files_only=True failed because the model is not cached locally."""
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in ("local_files_only", "cannot find", "not found in cache", "localentrynotfound", "unable to open file")
+    )
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 PIPER_MODELS_DIR: Path = (_REPO_ROOT / "piper").resolve()
@@ -424,6 +570,8 @@ class AudioAgent:
         initial_prompt: Any = _UNSET_PROMPT,
         vad_threshold: Optional[float] = None,
         audio_output_lock: Optional[threading.Lock] = None,
+        whisper_cpu_threads: Any = None,
+        whisper_beam_size: Any = None,
     ):
         resolved_voice_model = resolve_piper_voice_model(voice_model)
         self.voice_model = f"piper/{resolved_voice_model.name}"
@@ -459,8 +607,18 @@ class AudioAgent:
         # Interrupt flag callable
         self._external_interrupt_check: Optional[Callable[[], bool]] = None
 
-        # STT model cache
+        # STT model cache & thread-safe lifecycle
         self._whisper_model = None
+        self.whisper_cpu_threads = resolve_whisper_cpu_threads(whisper_cpu_threads)
+        self.whisper_beam_size = resolve_whisper_beam_size(whisper_beam_size)
+        self._whisper_infer_lock = threading.Lock()
+        self._whisper_lifecycle_lock = threading.Lock()
+        self._whisper_cond = threading.Condition(self._whisper_lifecycle_lock)
+        self._whisper_active_calls: int = 0
+        self._whisper_closing: bool = False
+        self._whisper_unloading: bool = False
+        self._whisper_cli_available: Optional[bool] = None
+        self._whisper_cli_path: str = "./whisper.cpp/build/bin/whisper-cli"
 
         # STT Initial Prompt Configuration
         # Precedence:
@@ -1167,15 +1325,142 @@ class AudioAgent:
     # SPEECH-TO-TEXT (STEP 4)
     # =========================================================================
 
+    def _is_whisper_cli_available(self) -> bool:
+        """Check whisper.cpp CLI binary existence once and cache the result thread-safely."""
+        with self._whisper_lifecycle_lock:
+            if self._whisper_cli_available is None:
+                self._whisper_cli_available = os.path.exists(self._whisper_cli_path)
+            return self._whisper_cli_available
+
+    def _ensure_whisper_model_locked(self) -> Any:
+        """Load Faster-Whisper (tiny.en, CPU, int8) with validated thread fallback. Caller holds _whisper_infer_lock."""
+        if self._whisper_model is not None:
+            return self._whisper_model
+
+        os.environ.setdefault("MKL_DISABLE_FAST_MM", "1")
+        from faster_whisper import WhisperModel
+
+        print(
+            f"[AUDIO_AGENT] Loading Faster-Whisper ({DEFAULT_WHISPER_MODEL}, cpu/{DEFAULT_WHISPER_COMPUTE_TYPE}, "
+            f"cpu_threads={self.whisper_cpu_threads}, beam_size={self.whisper_beam_size})...",
+            flush=True,
+        )
+
+        candidates = _build_whisper_thread_candidates(self.whisper_cpu_threads)
+        last_err: Optional[Exception] = None
+
+        for local_only in (True, False):
+            cache_miss = False
+            for threads in candidates:
+                try:
+                    model = WhisperModel(
+                        DEFAULT_WHISPER_MODEL,
+                        device="cpu",
+                        compute_type=DEFAULT_WHISPER_COMPUTE_TYPE,
+                        cpu_threads=threads,
+                        local_files_only=local_only,
+                    )
+                    self._whisper_model = model
+                    if threads != self.whisper_cpu_threads:
+                        print(
+                            f"[AUDIO_AGENT WARNING] Faster-Whisper loaded with fallback cpu_threads={threads} "
+                            f"(requested {self.whisper_cpu_threads}).",
+                            flush=True,
+                        )
+                    return model
+                except Exception as exc:
+                    self._whisper_model = None
+                    last_err = exc
+                    if _is_thread_count_init_error(exc) and threads != candidates[-1]:
+                        print(
+                            f"[AUDIO_AGENT WARNING] Faster-Whisper rejected cpu_threads={threads}: {exc}; "
+                            f"trying lower thread count.",
+                            flush=True,
+                        )
+                        continue
+                    if local_only and _is_local_cache_miss_error(exc):
+                        cache_miss = True
+                        break
+                    raise
+            if not cache_miss:
+                break
+
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("Failed to initialize Faster-Whisper model.")
+
+    def preload_whisper(self) -> bool:
+        """Thread-safely preload the Faster-Whisper model so first turn avoids cold-load delay."""
+        with self._whisper_cond:
+            if self._whisper_closing:
+                return False
+            while self._whisper_unloading:
+                self._whisper_cond.wait(timeout=0.5)
+                if self._whisper_closing:
+                    return False
+            self._whisper_active_calls += 1
+
+        try:
+            if self._is_whisper_cli_available():
+                return True
+            with self._whisper_infer_lock:
+                self._ensure_whisper_model_locked()
+            return True
+        finally:
+            with self._whisper_cond:
+                self._whisper_active_calls = max(0, self._whisper_active_calls - 1)
+                if self._whisper_active_calls == 0:
+                    self._whisper_cond.notify_all()
+
+    def unload_whisper(self, timeout: float = 5.0, closing: bool = False) -> bool:
+        """Safely wait for active STT calls and unload the Faster-Whisper model.
+
+        Never unloads while transcription is still active. Safe to call repeatedly.
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._whisper_cond:
+            if closing:
+                self._whisper_closing = True
+            self._whisper_unloading = True
+            try:
+                while self._whisper_active_calls > 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        print(
+                            f"[AUDIO_AGENT WARNING] Skipping Whisper unload: "
+                            f"{self._whisper_active_calls} transcription call(s) still active.",
+                            flush=True,
+                        )
+                        return False
+                    self._whisper_cond.wait(timeout=remaining)
+
+                with self._whisper_infer_lock:
+                    model = self._whisper_model
+                    self._whisper_model = None
+                if model is not None:
+                    del model
+                    print("[AUDIO_AGENT] Unloaded Faster-Whisper model.", flush=True)
+                return True
+            finally:
+                self._whisper_unloading = False
+                self._whisper_cond.notify_all()
+
     def transcribe(self, filename: str) -> str:
         """Transcribe an audio file using whisper.cpp (if compiled) or faster-whisper."""
         print(f"[AUDIO_AGENT] Transcribing '{filename}'...", flush=True)
+        with self._whisper_cond:
+            while self._whisper_unloading and not self._whisper_closing:
+                self._whisper_cond.wait(timeout=0.5)
+            if self._whisper_closing:
+                print("[AUDIO_AGENT WARNING] Skipping transcription: AudioAgent STT is shutting down.", flush=True)
+                return ""
+            self._whisper_active_calls += 1
+
         try:
-            whisper_bin = "./whisper.cpp/build/bin/whisper-cli"
-            if os.path.exists(whisper_bin):
+            if self._is_whisper_cli_available():
                 result = subprocess.run(
                     [
-                        whisper_bin,
+                        self._whisper_cli_path,
                         "-m",
                         "./whisper.cpp/models/ggml-base.en.bin",
                         "-l",
@@ -1200,45 +1485,28 @@ class AudioAgent:
                 print(f"[AUDIO_AGENT] Heard (whisper.cpp): '{transcription}'", flush=True)
                 return transcription.strip()
             else:
-                if self._whisper_model is None:
-                    os.environ.setdefault("MKL_DISABLE_FAST_MM", "1")
-                    os.environ.setdefault("MKL_NUM_THREADS", "1")
-                    from faster_whisper import WhisperModel
-                    print("[AUDIO_AGENT] Loading Faster-Whisper (tiny.en)...", flush=True)
-                    for threads in (1, 2):
-                        try:
-                            self._whisper_model = WhisperModel(
-                                "tiny.en",
-                                device="cpu",
-                                compute_type="int8",
-                                cpu_threads=threads,
-                                local_files_only=True,
-                            )
-                            break
-                        except Exception:
-                            self._whisper_model = None
-                    if self._whisper_model is None:
-                        self._whisper_model = WhisperModel(
-                            "tiny.en",
-                            device="cpu",
-                            compute_type="int8",
-                            cpu_threads=1,
-                        )
-
-                vad_params = {"threshold": self.vad_threshold} if self.vad_threshold is not None else None
-                segments, _ = self._whisper_model.transcribe(
-                    filename,
-                    condition_on_previous_text=False,
-                    vad_filter=True,
-                    vad_parameters=vad_params,
-                    initial_prompt=self.initial_prompt,
-                )
-                transcription = " ".join(seg.text for seg in segments).strip()
+                with self._whisper_infer_lock:
+                    model = self._ensure_whisper_model_locked()
+                    vad_params = {"threshold": self.vad_threshold} if self.vad_threshold is not None else None
+                    segments, _ = model.transcribe(
+                        filename,
+                        beam_size=self.whisper_beam_size,
+                        condition_on_previous_text=False,
+                        vad_filter=True,
+                        vad_parameters=vad_params,
+                        initial_prompt=self.initial_prompt,
+                    )
+                    transcription = " ".join(seg.text for seg in segments).strip()
                 print(f"[AUDIO_AGENT] Heard (faster-whisper): '{transcription}'", flush=True)
                 return transcription.strip()
         except Exception as e:
             print(f"[AUDIO_AGENT ERROR] Transcription Error: {e}", flush=True)
             return ""
+        finally:
+            with self._whisper_cond:
+                self._whisper_active_calls = max(0, self._whisper_active_calls - 1)
+                if self._whisper_active_calls == 0:
+                    self._whisper_cond.notify_all()
 
     def listen(
         self,

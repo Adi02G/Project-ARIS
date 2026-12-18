@@ -170,6 +170,44 @@ def _build_media_agent(runtime_cfg: Dict[str, Any]) -> Tuple[Optional[MediaAgent
         return None, None
 
 
+def _resolve_vision_num_gpu(runtime_cfg: Dict[str, Any]) -> Optional[int]:
+    """Resolve and validate optional vision num_gpu override.
+
+    Returns:
+        None for Ollama automatic GPU allocation (default), or a validated integer >= -1
+        (0 = CPU-only, -1 = all layers / auto, > 0 = explicit layer count).
+    """
+    raw_value: Any = os.environ.get("ARIS_VISION_NUM_GPU")
+    source = "ARIS_VISION_NUM_GPU"
+    if raw_value is None or str(raw_value).strip() == "":
+        raw_value = runtime_cfg.get("vision_num_gpu")
+        source = "config.vision_num_gpu"
+
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, bool):
+        logger.warning("Invalid %s boolean value ignored; using Ollama automatic GPU allocation.", source)
+        return None
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip().lower()
+        if not stripped or stripped == "auto":
+            return None
+        if not (stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit())):
+            logger.warning("Invalid %s value %r ignored; using Ollama automatic GPU allocation.", source, raw_value)
+            return None
+        parsed = int(stripped)
+    elif isinstance(raw_value, int):
+        parsed = raw_value
+    else:
+        logger.warning("Invalid %s value type %s ignored; using Ollama automatic GPU allocation.", source, type(raw_value).__name__)
+        return None
+
+    if parsed < -1 or parsed > 1000:
+        logger.warning("Out-of-range %s value %d ignored; using Ollama automatic GPU allocation.", source, parsed)
+        return None
+    return parsed
+
+
 def _build_vision_agent(
     runtime_cfg: Dict[str, Any],
     vision_model_name: str,
@@ -184,11 +222,16 @@ def _build_vision_agent(
 
         camera = SystemCamera(rotation=int(runtime_cfg.get("camera_rotation", 0) or 0))
         min_ram_override = None if os.environ.get("ARIS_VISION_MIN_RAM_MB") else 256.0
+        vision_num_gpu = _resolve_vision_num_gpu(runtime_cfg)
         vision_opts = {
             **llm_opts,
-            "num_gpu": 0,
             "keep_alive": "2m",
         }
+        if vision_num_gpu is None:
+            vision_opts.pop("num_gpu", None)
+        else:
+            vision_opts["num_gpu"] = vision_num_gpu
+
         vision_backend = OllamaVisionModel(
             model_name=vision_model_name,
             timeout=60.0,
@@ -198,8 +241,10 @@ def _build_vision_agent(
         ocr_engine = TesseractOCR()
         agent = VisionAgent(camera=camera, vision_model=vision_backend, ocr=ocr_engine)
         logger.info(
-            "VisionAgent initialized for backend (vision_model=%s, num_gpu=0, min_ram_mb=%.0f)",
+            "VisionAgent initialized for backend (vision_model=%s, num_gpu=%s, keep_alive=%s, min_ram_mb=%.0f)",
             vision_model_name,
+            "auto" if vision_num_gpu is None else vision_num_gpu,
+            vision_opts.get("keep_alive"),
             vision_backend.min_ram_mb,
         )
         return agent, camera
@@ -244,6 +289,8 @@ class ARISBridge:
         self._media_player: Optional[Any] = getattr(self._media_agent, "media_player", None) if self._media_agent else None
         self._vision_agent: Optional[Any] = getattr(orchestrator, "vision_agent", None) if orchestrator else None
         self._camera: Optional[Any] = getattr(self._vision_agent, "camera", None) if self._vision_agent else None
+        self._owns_vision_model: bool = False
+        self._shutdown_lock = threading.Lock()
         self._runtime_cfg: Dict[str, Any] = {}
         self._initialized = orchestrator is not None
         self._lock = asyncio.Lock()
@@ -384,6 +431,7 @@ class ARISBridge:
             vision_model_name=llm_mgr.vision_model,
             llm_opts=llm_opts,
         )
+        self._owns_vision_model = self._vision_agent is not None
 
         self._orchestrator = Orchestrator(
             state_manager=self._state_manager,
@@ -410,52 +458,66 @@ class ARISBridge:
 
     def shutdown(self) -> None:
         """Signal any active worker to cancel, wait briefly, then close ARIS components."""
-        with self._worker_state_lock:
-            active = self._active_turn
-            if active is not None:
-                active.cancel_event.set()
-                if active.thread is not None and active.thread.ident is not None:
-                    self._cancelled_worker_idents.add(active.thread.ident)
-        if active is not None and not active.done_event.is_set():
-            active.done_event.wait(timeout=2.0)
+        with self._shutdown_lock:
+            with self._worker_state_lock:
+                active = self._active_turn
+                if active is not None:
+                    active.cancel_event.set()
+                    if active.thread is not None and active.thread.ident is not None:
+                        self._cancelled_worker_idents.add(active.thread.ident)
+            if active is not None and not active.done_event.is_set():
+                active.done_event.wait(timeout=2.0)
 
-        if self._state_manager is not None and self._listener_registered:
-            try:
-                self._state_manager.unregister_listener(self._handle_state_transition)
-            except Exception:
-                pass
-            self._listener_registered = False
+            active_still_running = active is not None and not active.done_event.is_set()
 
-        if self._media_player is not None:
-            try:
-                if hasattr(self._media_player, "release"):
-                    self._media_player.release()
-                elif hasattr(self._media_player, "stop"):
-                    self._media_player.stop()
-            except Exception as exc:
-                logger.warning("Error releasing media player: %s", exc)
-            self._media_player = None
-            self._media_agent = None
-        with self._media_owner_lock:
-            self._media_owner_client_id = None
+            if self._state_manager is not None and self._listener_registered:
+                try:
+                    self._state_manager.unregister_listener(self._handle_state_transition)
+                except Exception:
+                    pass
+                self._listener_registered = False
 
-        if self._camera is not None:
-            try:
-                if hasattr(self._camera, "release"):
-                    self._camera.release()
-            except Exception as exc:
-                logger.warning("Error releasing camera: %s", exc)
-            self._camera = None
-            self._vision_agent = None
+            if self._media_player is not None:
+                try:
+                    if hasattr(self._media_player, "release"):
+                        self._media_player.release()
+                    elif hasattr(self._media_player, "stop"):
+                        self._media_player.stop()
+                except Exception as exc:
+                    logger.warning("Error releasing media player: %s", exc)
+                self._media_player = None
+                self._media_agent = None
+            with self._media_owner_lock:
+                self._media_owner_client_id = None
 
-        if self._orchestrator is not None and hasattr(self._orchestrator, "close"):
-            try:
-                self._orchestrator.close()
-                logger.info("ARIS orchestrator closed cleanly.")
-            except Exception as exc:
-                logger.warning("Error closing ARIS orchestrator: %s", exc)
+            if self._owns_vision_model and self._vision_agent is not None:
+                vision_model = getattr(self._vision_agent, "vision_model", None)
+                if active_still_running:
+                    logger.warning("Skipping vision model unload during shutdown: active worker is still running.")
+                elif vision_model is not None and hasattr(vision_model, "unload"):
+                    try:
+                        vision_model.unload(timeout=2.0, closing=True)
+                    except Exception as exc:
+                        logger.warning("Error unloading vision model: %s", exc)
+                self._owns_vision_model = False
 
-        self._initialized = False
+            if self._camera is not None:
+                try:
+                    if hasattr(self._camera, "release"):
+                        self._camera.release()
+                except Exception as exc:
+                    logger.warning("Error releasing camera: %s", exc)
+                self._camera = None
+                self._vision_agent = None
+
+            if self._orchestrator is not None and hasattr(self._orchestrator, "close"):
+                try:
+                    self._orchestrator.close()
+                    logger.info("ARIS orchestrator closed cleanly.")
+                except Exception as exc:
+                    logger.warning("Error closing ARIS orchestrator: %s", exc)
+
+            self._initialized = False
 
     async def process_message(
         self,

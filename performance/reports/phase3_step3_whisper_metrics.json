@@ -1,0 +1,299 @@
+{
+  "metadata": {
+    "timestamp_local": "2026-12-18 23:52:15",
+    "os": "Windows 11 (10.0.26300)",
+    "python_version": "3.13.5",
+    "cpu_logical_cores": 16,
+    "audio_text": "What is the capital city of Karnataka and what time is it right now?",
+    "audio_duration_s": 3.669,
+    "sample_rate_hz": 16000,
+    "model": "tiny.en",
+    "device": "cpu",
+    "compute_type": "int8",
+    "vad_filter": true,
+    "vad_threshold": 0.7,
+    "initial_prompt": "ARIS assistant in Karnataka, Bengaluru, India. Topics: Chief Minister, North Dakota, biology, API.",
+    "warmup": 3,
+    "repetitions": 20,
+    "notes": [
+      "Model weights were OS page-cached during this run (contrast with Step 0 uncached cold load of 6,934.91 ms).",
+      "No physical ESP32-S3 hardware microphone was measured in this offline run."
+    ]
+  },
+  "configurations": {
+    "t1_beam5": {
+      "cpu_threads": 1,
+      "beam_size": 5,
+      "preload_ms": 968.419,
+      "first_call_after_preload_ms": 719.659,
+      "warm_n20": {
+        "n": 20,
+        "min_ms": 609.662,
+        "median_ms": 686.631,
+        "mean_ms": 702.787,
+        "p95_ms": 882.448,
+        "max_ms": 901.036
+      },
+      "transcript": "What is the capital city of Karnataka and what time is it right now?",
+      "first_transcript_match": true,
+      "ram_before_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 556.5,
+        "memory_load_pct": 96,
+        "process_rss_mb": 157.46
+      },
+      "ram_after_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 438.9,
+        "memory_load_pct": 97,
+        "process_rss_mb": 257.13
+      },
+      "ram_after_20_runs": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 589.8,
+        "memory_load_pct": 96,
+        "process_rss_mb": 269.85
+      },
+      "ram_after_unload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 668.5,
+        "memory_load_pct": 95,
+        "process_rss_mb": 192.57
+      },
+      "preload_rss_delta_mb": 99.67,
+      "rss_creep_20_runs_mb": 12.72,
+      "unload_returned": true,
+      "unload_ms": 12.999
+    },
+    "t2_beam5": {
+      "cpu_threads": 2,
+      "beam_size": 5,
+      "preload_ms": 248.947,
+      "first_call_after_preload_ms": 597.324,
+      "warm_n20": {
+        "n": 20,
+        "min_ms": 509.838,
+        "median_ms": 529.804,
+        "mean_ms": 536.376,
+        "p95_ms": 560.176,
+        "max_ms": 604.953
+      },
+      "transcript": "What is the capital city of Karnataka and what time is it right now?",
+      "first_transcript_match": true,
+      "ram_before_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 668.5,
+        "memory_load_pct": 95,
+        "process_rss_mb": 192.58
+      },
+      "ram_after_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 595.5,
+        "memory_load_pct": 96,
+        "process_rss_mb": 271.19
+      },
+      "ram_after_20_runs": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 626.4,
+        "memory_load_pct": 96,
+        "process_rss_mb": 276.73
+      },
+      "ram_after_unload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 705.8,
+        "memory_load_pct": 95,
+        "process_rss_mb": 197.75
+      },
+      "preload_rss_delta_mb": 78.61,
+      "rss_creep_20_runs_mb": 5.54,
+      "unload_returned": true,
+      "unload_ms": 11.326
+    },
+    "t4_beam5_default": {
+      "cpu_threads": 4,
+      "beam_size": 5,
+      "preload_ms": 210.78,
+      "first_call_after_preload_ms": 549.847,
+      "warm_n20": {
+        "n": 20,
+        "min_ms": 492.046,
+        "median_ms": 527.547,
+        "mean_ms": 528.165,
+        "p95_ms": 559.784,
+        "max_ms": 575.0
+      },
+      "transcript": "What is the capital city of Karnataka and what time is it right now?",
+      "first_transcript_match": true,
+      "ram_before_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 705.8,
+        "memory_load_pct": 95,
+        "process_rss_mb": 197.76
+      },
+      "ram_after_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 634.5,
+        "memory_load_pct": 96,
+        "process_rss_mb": 275.01
+      },
+      "ram_after_20_runs": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 494.1,
+        "memory_load_pct": 96,
+        "process_rss_mb": 281.39
+      },
+      "ram_after_unload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 565.3,
+        "memory_load_pct": 96,
+        "process_rss_mb": 202.81
+      },
+      "preload_rss_delta_mb": 77.25,
+      "rss_creep_20_runs_mb": 6.38,
+      "unload_returned": true,
+      "unload_ms": 10.005
+    },
+    "t4_beam1_optional": {
+      "cpu_threads": 4,
+      "beam_size": 1,
+      "preload_ms": 201.45,
+      "first_call_after_preload_ms": 466.459,
+      "warm_n20": {
+        "n": 20,
+        "min_ms": 447.798,
+        "median_ms": 500.19,
+        "mean_ms": 499.748,
+        "p95_ms": 564.356,
+        "max_ms": 570.932
+      },
+      "transcript": "What is the capital city of Karnataka and what time is it right now?",
+      "first_transcript_match": true,
+      "ram_before_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 565.3,
+        "memory_load_pct": 96,
+        "process_rss_mb": 202.82
+      },
+      "ram_after_preload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 484.8,
+        "memory_load_pct": 96,
+        "process_rss_mb": 281.87
+      },
+      "ram_after_20_runs": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 333.5,
+        "memory_load_pct": 97,
+        "process_rss_mb": 284.36
+      },
+      "ram_after_unload": {
+        "total_phys_mb": 16068.7,
+        "avail_phys_mb": 412.2,
+        "memory_load_pct": 97,
+        "process_rss_mb": 202.55
+      },
+      "preload_rss_delta_mb": 79.05,
+      "rss_creep_20_runs_mb": 2.49,
+      "unload_returned": true,
+      "unload_ms": 12.038
+    }
+  },
+  "audio_service_lifecycle": {
+    "preload_stt_ms": 257.003,
+    "transcribe_file_n10": {
+      "n": 10,
+      "min_ms": 565.552,
+      "median_ms": 608.577,
+      "mean_ms": 607.811,
+      "p95_ms": 638.405,
+      "max_ms": 641.714
+    },
+    "last_transcript": "What is the capital city of Karnataka and what time is it right now?",
+    "shutdown_ms": 15.856,
+    "ram_before": {
+      "total_phys_mb": 16068.7,
+      "avail_phys_mb": 412.3,
+      "memory_load_pct": 97,
+      "process_rss_mb": 202.57
+    },
+    "ram_after_init": {
+      "total_phys_mb": 16068.7,
+      "avail_phys_mb": 627.2,
+      "memory_load_pct": 96,
+      "process_rss_mb": 282.52
+    },
+    "ram_after_shutdown": {
+      "total_phys_mb": 16068.7,
+      "avail_phys_mb": 1056.6,
+      "memory_load_pct": 93,
+      "process_rss_mb": 205.29
+    }
+  },
+  "concurrent_gemma": {
+    "gemma_alone_n5": {
+      "n": 5,
+      "min_ms": 96.652,
+      "median_ms": 130.581,
+      "mean_ms": 148.628,
+      "p95_ms": 242.605,
+      "max_ms": 266.421
+    },
+    "concurrent_default_t4_beam5_n5": {
+      "gemma": {
+        "n": 5,
+        "min_ms": 73.96,
+        "median_ms": 99.78,
+        "mean_ms": 99.268,
+        "p95_ms": 127.998,
+        "max_ms": 132.37
+      },
+      "wall": {
+        "n": 5,
+        "min_ms": 571.4,
+        "median_ms": 610.32,
+        "mean_ms": 618.374,
+        "p95_ms": 674.368,
+        "max_ms": 687.9
+      },
+      "pairs": [
+        {
+          "wall_ms": 687.9,
+          "gemma_ms": 110.51
+        },
+        {
+          "wall_ms": 571.4,
+          "gemma_ms": 73.96
+        },
+        {
+          "wall_ms": 610.32,
+          "gemma_ms": 79.72
+        },
+        {
+          "wall_ms": 620.24,
+          "gemma_ms": 132.37
+        },
+        {
+          "wall_ms": 602.01,
+          "gemma_ms": 99.78
+        }
+      ]
+    }
+  },
+  "pre_impl_comparison": {
+    "audit_t1_beam5_warm_median_ms": 682.29,
+    "audit_t1_beam5_warm_p95_ms": 867.288,
+    "audit_t2_beam5_warm_median_ms": 338.64,
+    "audit_t2_beam5_warm_p95_ms": 370.221,
+    "audit_t4_beam5_warm_median_ms": 289.279,
+    "audit_t4_beam5_warm_p95_ms": 311.196,
+    "audit_t4_beam1_warm_median_ms": 274.25,
+    "audit_t4_beam1_warm_p95_ms": 303.796
+  },
+  "mkl_env_diagnostic_t4_beam5_n10": {
+    "MKL_NUM_THREADS=unset_MKL_DISABLE_FAST_MM=unset_median_ms": 353.25,
+    "MKL_NUM_THREADS=1_MKL_DISABLE_FAST_MM=unset_median_ms": 464.66,
+    "MKL_NUM_THREADS=unset_MKL_DISABLE_FAST_MM=1_median_ms": 329.93,
+    "MKL_NUM_THREADS=1_MKL_DISABLE_FAST_MM=1_median_ms": 487.91,
+    "finding": "MKL_NUM_THREADS=1 (explicitly preserved per Step 2 requirement) caps MKL kernels inside CTranslate2 even when cpu_threads=4. Removing only MKL_NUM_THREADS while keeping MKL_DISABLE_FAST_MM=1 reduces t4/beam5 median from 487.91 ms to 329.93 ms (1.48x faster). Left unchanged pending explicit user approval."
+  }
+}

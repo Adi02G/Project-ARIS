@@ -25,6 +25,10 @@ from agents.audio_agent import (
 logger = logging.getLogger("aris.backend.audio")
 
 
+class STTQueueFullError(RuntimeError):
+    """Raised when the bounded STT transcription queue is full or shutting down."""
+
+
 @dataclass(frozen=True)
 class CachedAudio:
     """In-memory synthesized WAV payload bound to its originating owner and session."""
@@ -101,21 +105,28 @@ class AudioService:
         voice_model: str = DEFAULT_PIPER_VOICE_MODEL,
         cache: Optional[AudioCache] = None,
         max_queued_tts: int = 8,
+        max_queued_stt: int = 8,
     ) -> None:
         self._audio_agent = audio_agent
         filename = validate_piper_voice_model_input(voice_model)
         self._voice_model = f"piper/{filename}"
         self._cache = cache or AudioCache()
         self._stt_lock = asyncio.Lock()
+        self._stt_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aris-stt")
+        self._stt_queue_lock = threading.Lock()
+        self._stt_pending = 0
+        self._stt_inflight = 0
+        self._max_queued_stt = max(1, int(max_queued_stt))
         self._tts_lock = asyncio.Lock()
         self._tts_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aris-tts")
         self._tts_queue_lock = threading.Lock()
         self._tts_pending = 0
         self._max_queued_tts = max(1, int(max_queued_tts))
         self._closed = False
+        self._shutdown_lock = threading.Lock()
         self._sample_rate: Optional[int] = None
 
-    def initialize(self, preload_tts: bool = False) -> None:
+    def initialize(self, preload_tts: bool = False, preload_stt: bool = False) -> None:
         resolve_piper_voice_model(self._voice_model)
         if self._audio_agent is None:
             self._audio_agent = AudioAgent(voice_model=self._voice_model)
@@ -125,17 +136,38 @@ class AudioService:
                 preload_piper_voice(self._voice_model)
             except Exception as exc:
                 logger.warning("Persistent Piper preload skipped cleanly: %s", exc)
-        logger.info("AudioService ready (voice_model=%s, preload_tts=%s)", self._voice_model, preload_tts)
+        if preload_stt and hasattr(self._audio_agent, "preload_whisper"):
+            try:
+                self._audio_agent.preload_whisper()
+            except Exception as exc:
+                logger.warning("Faster-Whisper preload failed; falling back to lazy init: %s", exc)
+        logger.info(
+            "AudioService ready (voice_model=%s, preload_tts=%s, preload_stt=%s)",
+            self._voice_model,
+            preload_tts,
+            preload_stt,
+        )
 
     def shutdown(self) -> None:
-        """Cleanly shut down bounded TTS worker and release persistent voice instances."""
-        self._closed = True
-        try:
-            self._tts_executor.shutdown(wait=True, cancel_futures=True)
-        except Exception as exc:
-            logger.debug("TTS executor shutdown warning: %s", exc)
-        shutdown_piper_pool()
-        self._cache.clear()
+        """Stop accepting jobs, drain/cancel STT & TTS executors, unload Whisper, and release Piper."""
+        with self._shutdown_lock:
+            with self._stt_queue_lock:
+                self._closed = True
+            try:
+                self._stt_executor.shutdown(wait=True, cancel_futures=True)
+            except Exception as exc:
+                logger.debug("STT executor shutdown warning: %s", exc)
+            if self._audio_agent is not None and hasattr(self._audio_agent, "unload_whisper"):
+                try:
+                    self._audio_agent.unload_whisper(timeout=5.0, closing=True)
+                except Exception as exc:
+                    logger.warning("Faster-Whisper unload warning during shutdown: %s", exc)
+            try:
+                self._tts_executor.shutdown(wait=True, cancel_futures=True)
+            except Exception as exc:
+                logger.debug("TTS executor shutdown warning: %s", exc)
+            shutdown_piper_pool()
+            self._cache.clear()
 
     @property
     def cache(self) -> AudioCache:
@@ -145,13 +177,86 @@ class AudioService:
     def ready(self) -> bool:
         return self._audio_agent is not None
 
-    async def transcribe_file(self, file_path: str) -> str:
-        """Transcribe a validated audio file using existing AudioAgent (Faster-Whisper)."""
+    @property
+    def stt_pending_count(self) -> int:
+        with self._stt_queue_lock:
+            return self._stt_pending
+
+    @property
+    def stt_inflight_count(self) -> int:
+        with self._stt_queue_lock:
+            return self._stt_inflight
+
+    @property
+    def stt_max_queued(self) -> int:
+        return self._max_queued_stt
+
+    async def transcribe_file(
+        self,
+        file_path: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        """Transcribe a validated audio file on a dedicated bounded single-worker STT executor.
+
+        Caller cancellation does NOT release worker/queue occupancy while native CTranslate2
+        inference is still executing; queued jobs cancelled before starting are skipped safely.
+        """
         if self._audio_agent is None:
             self.initialize()
         assert self._audio_agent is not None
-        async with self._stt_lock:
-            return await asyncio.to_thread(self._audio_agent.transcribe, file_path)
+
+        active_cancel = cancel_event or threading.Event()
+        if active_cancel.is_set():
+            return ""
+
+        with self._stt_queue_lock:
+            if self._closed or self._stt_pending >= self._max_queued_stt:
+                logger.warning(
+                    "STT transcription queue full/closed (%d/%d); rejecting request.",
+                    self._stt_pending,
+                    self._max_queued_stt,
+                )
+                raise STTQueueFullError("Speech transcription service is busy. Please retry shortly.")
+            self._stt_pending += 1
+
+        slot_released = threading.Event()
+        entered_worker = threading.Event()
+
+        def _release_slot() -> None:
+            if slot_released.is_set():
+                return
+            slot_released.set()
+            with self._stt_queue_lock:
+                self._stt_pending = max(0, self._stt_pending - 1)
+                if entered_worker.is_set():
+                    self._stt_inflight = max(0, self._stt_inflight - 1)
+
+        def _run_stt() -> str:
+            with self._stt_queue_lock:
+                entered_worker.set()
+                self._stt_inflight += 1
+            try:
+                if active_cancel.is_set() or self._closed:
+                    return ""
+                return self._audio_agent.transcribe(file_path)
+            finally:
+                _release_slot()
+
+        try:
+            fut = self._stt_executor.submit(_run_stt)
+        except RuntimeError as exc:
+            _release_slot()
+            raise STTQueueFullError("Speech transcription service is shutting down.") from exc
+
+        fut.add_done_callback(lambda _f: _release_slot())
+
+        loop = asyncio.get_running_loop()
+        wrapped = asyncio.wrap_future(fut, loop=loop)
+        try:
+            return await asyncio.shield(wrapped)
+        except asyncio.CancelledError:
+            active_cancel.set()
+            raise
 
     async def synthesize_to_cache(
         self,

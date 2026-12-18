@@ -1,0 +1,359 @@
+{
+  "metadata": {
+    "timestamp_local": "2026-12-19 00:54:47",
+    "os": "Windows 11 (10.0.26300)",
+    "python_version": "3.13.5",
+    "cpu_logical_cores": 16,
+    "fixture": {
+      "text": "What is the capital city of Karnataka and what time is it right now?",
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "nframes": 59443,
+      "duration_s": 3.7152
+    },
+    "settings": {
+      "model": "tiny.en",
+      "device": "cpu",
+      "compute_type": "int8",
+      "beam_size": 5,
+      "vad_filter": true,
+      "vad_threshold": 0.7,
+      "warmup": 3,
+      "repetitions": 20
+    }
+  },
+  "whisper_fresh_process": {
+    "cpu_threads_1": {
+      "cpu_threads": 1,
+      "env_before_load": {
+        "MKL_NUM_THREADS": null,
+        "MKL_DISABLE_FAST_MM": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "env_after_load": {
+        "MKL_NUM_THREADS": null,
+        "MKL_DISABLE_FAST_MM": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "preload_ms": 974.992,
+      "shutdown_and_unload_ms": 14.325,
+      "raw_model_path_n20": {
+        "n": 20,
+        "min_ms": 558.121,
+        "median_ms": 850.741,
+        "mean_ms": 824.926,
+        "p95_ms": 926.237,
+        "max_ms": 939.161
+      },
+      "raw_model_path_avg_cpu_ms": 815.62,
+      "audio_agent_transcribe_n20": {
+        "n": 20,
+        "min_ms": 562.517,
+        "median_ms": 854.264,
+        "mean_ms": 832.778,
+        "p95_ms": 1085.069,
+        "max_ms": 1096.277
+      },
+      "audio_service_transcribe_file_n20": {
+        "n": 20,
+        "min_ms": 692.757,
+        "median_ms": 871.938,
+        "mean_ms": 871.979,
+        "p95_ms": 1051.243,
+        "max_ms": 1053.429
+      },
+      "executor_roundtrip_overhead_n20": {
+        "n": 20,
+        "min_ms": 0.042,
+        "median_ms": 0.045,
+        "mean_ms": 0.048,
+        "p95_ms": 0.059,
+        "max_ms": 0.086
+      },
+      "transcript": "What is the capital city of Karnataka and what time is it right now?",
+      "mem_before_preload": {
+        "avail_phys_mb": 396.0,
+        "avail_commit_mb": 1708.3,
+        "memory_load_pct": 97,
+        "process_rss_mb": 151.64
+      },
+      "mem_after_preload": {
+        "avail_phys_mb": 474.0,
+        "avail_commit_mb": 1232.4,
+        "memory_load_pct": 97,
+        "process_rss_mb": 254.07
+      },
+      "mem_after_agent_runs": {
+        "avail_phys_mb": 608.6,
+        "avail_commit_mb": 1461.3,
+        "memory_load_pct": 96,
+        "process_rss_mb": 265.62
+      },
+      "mem_after_all_runs": {
+        "avail_phys_mb": 546.3,
+        "avail_commit_mb": 1415.6,
+        "memory_load_pct": 96,
+        "process_rss_mb": 266.02
+      },
+      "mem_after_unload": {
+        "avail_phys_mb": 606.6,
+        "avail_commit_mb": 2127.6,
+        "memory_load_pct": 96,
+        "process_rss_mb": 194.73
+      },
+      "rss_preload_delta_mb": 102.43,
+      "rss_creep_after_runs_mb": 11.95,
+      "rss_released_on_unload_mb": 71.29,
+      "commit_preload_delta_mb": 475.9
+    },
+    "cpu_threads_2": {
+      "cpu_threads": 2,
+      "env_before_load": {
+        "MKL_NUM_THREADS": null,
+        "MKL_DISABLE_FAST_MM": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "env_after_load": {
+        "MKL_NUM_THREADS": null,
+        "MKL_DISABLE_FAST_MM": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "preload_ms": 572.076,
+      "shutdown_and_unload_ms": 10.936,
+      "raw_model_path_n20": {
+        "n": 20,
+        "min_ms": 371.106,
+        "median_ms": 386.934,
+        "mean_ms": 391.98,
+        "p95_ms": 444.764,
+        "max_ms": 453.933
+      },
+      "raw_model_path_avg_cpu_ms": 774.22,
+      "audio_agent_transcribe_n20": {
+        "n": 20,
+        "min_ms": 368.943,
+        "median_ms": 383.63,
+        "mean_ms": 387.601,
+        "p95_ms": 417.839,
+        "max_ms": 430.145
+      },
+      "audio_service_transcribe_file_n20": {
+        "n": 20,
+        "min_ms": 369.137,
+        "median_ms": 387.038,
+        "mean_ms": 393.856,
+        "p95_ms": 444.51,
+        "max_ms": 446.986
+      },
+      "executor_roundtrip_overhead_n20": {
+        "n": 20,
+        "min_ms": 0.048,
+        "median_ms": 0.05,
+        "mean_ms": 0.062,
+        "p95_ms": 0.138,
+        "max_ms": 0.151
+      },
+      "transcript": "What is the capital city of Karnataka and what time is it right now?",
+      "mem_before_preload": {
+        "avail_phys_mb": 682.8,
+        "avail_commit_mb": 2209.3,
+        "memory_load_pct": 95,
+        "process_rss_mb": 151.8
+      },
+      "mem_after_preload": {
+        "avail_phys_mb": 563.4,
+        "avail_commit_mb": 1456.6,
+        "memory_load_pct": 96,
+        "process_rss_mb": 253.72
+      },
+      "mem_after_agent_runs": {
+        "avail_phys_mb": 633.1,
+        "avail_commit_mb": 1474.5,
+        "memory_load_pct": 96,
+        "process_rss_mb": 273.21
+      },
+      "mem_after_all_runs": {
+        "avail_phys_mb": 635.0,
+        "avail_commit_mb": 1477.5,
+        "memory_load_pct": 96,
+        "process_rss_mb": 273.36
+      },
+      "mem_after_unload": {
+        "avail_phys_mb": 713.0,
+        "avail_commit_mb": 2196.0,
+        "memory_load_pct": 95,
+        "process_rss_mb": 195.77
+      },
+      "rss_preload_delta_mb": 101.92,
+      "rss_creep_after_runs_mb": 19.64,
+      "rss_released_on_unload_mb": 77.59,
+      "commit_preload_delta_mb": 752.7
+    },
+    "cpu_threads_4": {
+      "cpu_threads": 4,
+      "env_before_load": {
+        "MKL_NUM_THREADS": null,
+        "MKL_DISABLE_FAST_MM": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "env_after_load": {
+        "MKL_NUM_THREADS": null,
+        "MKL_DISABLE_FAST_MM": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "preload_ms": 651.776,
+      "shutdown_and_unload_ms": 11.069,
+      "raw_model_path_n20": {
+        "n": 20,
+        "min_ms": 321.497,
+        "median_ms": 356.826,
+        "mean_ms": 362.972,
+        "p95_ms": 407.724,
+        "max_ms": 414.846
+      },
+      "raw_model_path_avg_cpu_ms": 1442.19,
+      "audio_agent_transcribe_n20": {
+        "n": 20,
+        "min_ms": 300.174,
+        "median_ms": 334.953,
+        "mean_ms": 346.155,
+        "p95_ms": 413.342,
+        "max_ms": 426.452
+      },
+      "audio_service_transcribe_file_n20": {
+        "n": 20,
+        "min_ms": 301.776,
+        "median_ms": 337.59,
+        "mean_ms": 345.056,
+        "p95_ms": 397.019,
+        "max_ms": 400.646
+      },
+      "executor_roundtrip_overhead_n20": {
+        "n": 20,
+        "min_ms": 0.06,
+        "median_ms": 0.076,
+        "mean_ms": 0.09,
+        "p95_ms": 0.133,
+        "max_ms": 0.168
+      },
+      "transcript": "What is the capital city of Karnataka and what time is it right now?",
+      "mem_before_preload": {
+        "avail_phys_mb": 729.4,
+        "avail_commit_mb": 2252.1,
+        "memory_load_pct": 95,
+        "process_rss_mb": 151.8
+      },
+      "mem_after_preload": {
+        "avail_phys_mb": 613.1,
+        "avail_commit_mb": 1484.4,
+        "memory_load_pct": 96,
+        "process_rss_mb": 253.16
+      },
+      "mem_after_agent_runs": {
+        "avail_phys_mb": 530.7,
+        "avail_commit_mb": 1329.6,
+        "memory_load_pct": 96,
+        "process_rss_mb": 265.82
+      },
+      "mem_after_all_runs": {
+        "avail_phys_mb": 535.9,
+        "avail_commit_mb": 1332.4,
+        "memory_load_pct": 96,
+        "process_rss_mb": 266.17
+      },
+      "mem_after_unload": {
+        "avail_phys_mb": 606.9,
+        "avail_commit_mb": 2043.3,
+        "memory_load_pct": 96,
+        "process_rss_mb": 195.69
+      },
+      "rss_preload_delta_mb": 101.36,
+      "rss_creep_after_runs_mb": 13.01,
+      "rss_released_on_unload_mb": 70.48,
+      "commit_preload_delta_mb": 767.7
+    }
+  },
+  "coexistence_and_piper": {
+    "env_seen": {
+      "MKL_NUM_THREADS": null,
+      "MKL_DISABLE_FAST_MM": "1",
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1"
+    },
+    "piper_warm_short_6w_n20": {
+      "n": 20,
+      "min_ms": 93.969,
+      "median_ms": 114.148,
+      "p95_ms": 138.596,
+      "max_ms": 145.849
+    },
+    "piper_warm_long_29w_n20": {
+      "n": 20,
+      "min_ms": 443.388,
+      "median_ms": 554.681,
+      "p95_ms": 640.692,
+      "max_ms": 680.733
+    },
+    "gemma_alone_n5": {
+      "n": 5,
+      "min_ms": 80.251,
+      "median_ms": 119.61,
+      "p95_ms": 158.603,
+      "max_ms": 164.032
+    },
+    "concurrent_gemma_n10": {
+      "n": 10,
+      "min_ms": 71.734,
+      "median_ms": 107.087,
+      "p95_ms": 144.984,
+      "max_ms": 150.807
+    },
+    "concurrent_whisper_t4_beam5_n10": {
+      "n": 10,
+      "min_ms": 389.501,
+      "median_ms": 455.303,
+      "p95_ms": 515.505,
+      "max_ms": 524.358
+    },
+    "concurrent_errors": [],
+    "triple_coexist_moondream_whisper_gemma": {
+      "vision_first_ok": true,
+      "vision_warm_ok": true,
+      "vision_warm_ms": 20850.21,
+      "whisper_ms": 483.91,
+      "whisper_ok": true,
+      "gemma_ms": 7083.48,
+      "gemma_ok": true,
+      "ollama_ps": "NAME                ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL                   \nmoondream:latest    55fc3abd3867    1.2 GB    100% GPU     2048       llamacpp    About a minute from now",
+      "gpu": {
+        "vram_total_mb": 6144,
+        "vram_used_mb": 2187,
+        "vram_free_mb": 3815,
+        "gpu_util_pct": 93
+      },
+      "ram": {
+        "avail_phys_mb": 1168.9,
+        "avail_commit_mb": 1067.3,
+        "memory_load_pct": 92
+      }
+    }
+  },
+  "comparison_summary": {
+    "step3c_all_unset_t4_median_ms": 289.279,
+    "step3e_prev_prod_mkl1_t4_median_ms": 527.547,
+    "step3e_diag_server_all4_eq_1_t4_median_ms": 609.95,
+    "step3e_diag_server_mkl_unset_omp1_t4_median_ms": 368.992,
+    "step1_piper_short_baseline_ms": 122.322,
+    "step1_piper_long_baseline_ms": 735.816,
+    "post_fix_raw_t4_median_ms": 356.826,
+    "post_fix_raw_t4_p95_ms": 407.724,
+    "post_fix_agent_t4_median_ms": 334.953,
+    "post_fix_service_t4_median_ms": 337.59
+  }
+}

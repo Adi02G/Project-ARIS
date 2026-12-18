@@ -1,0 +1,309 @@
+{
+  "metadata": {
+    "timestamp_local": "2026-12-18 23:16:40",
+    "os": "Windows 11 (10.0.26300)",
+    "python_version": "3.13.5",
+    "test_image_dimensions": "640x480 JPEG (quality=90)",
+    "prompt": "Describe what you see in detail.",
+    "gpu_before": {
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "vram_total_mb": 6144,
+      "vram_used_mb": 1099,
+      "vram_free_mb": 4903,
+      "gpu_util_pct": 0
+    },
+    "ram_before": {
+      "total_phys_mb": 16068.7,
+      "avail_phys_mb": 1753.5,
+      "memory_load_pct": 89,
+      "process_rss_mb": 0.0
+    },
+    "ollama_ps_before": "NAME         ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL   \ngemma3:1b    8648f39daa8f    974 MB    100% GPU     16384      llamacpp    Forever",
+    "effective_vision_options": {
+      "keep_alive": "2m",
+      "num_thread": 4,
+      "temperature": 0.7,
+      "top_k": 40,
+      "top_p": 0.9
+    },
+    "effective_min_ram_mb": 256.0
+  },
+  "availability_cache": {
+    "available": true,
+    "cold_refresh_ms": 47.018,
+    "cached_hits_n20": {
+      "n": 20,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "mean_ms": 0.001,
+      "p95_ms": 0.002,
+      "max_ms": 0.003,
+      "samples_ms": [
+        0.003,
+        0.002,
+        0.001,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "camera_rotation": {
+    "capture_and_rotate180_cv2_n20": {
+      "n": 20,
+      "min_ms": 0.731,
+      "median_ms": 1.042,
+      "mean_ms": 1.51,
+      "p95_ms": 3.092,
+      "max_ms": 4.401,
+      "samples_ms": [
+        4.401,
+        0.904,
+        1.303,
+        2.738,
+        3.023,
+        0.903,
+        1.006,
+        1.782,
+        2.897,
+        1.714,
+        0.842,
+        1.077,
+        0.91,
+        0.898,
+        1.498,
+        1.257,
+        0.799,
+        0.769,
+        0.74,
+        0.731
+      ]
+    }
+  },
+  "moondream_optimized_auto_gpu_with_gemma": {
+    "cold_load_and_infer_ms": 4660.03,
+    "warm_n20": {
+      "n": 20,
+      "min_ms": 363.157,
+      "median_ms": 569.453,
+      "mean_ms": 577.856,
+      "p95_ms": 760.29,
+      "max_ms": 820.119,
+      "samples_ms": [
+        659.153,
+        483.422,
+        363.157,
+        436.445,
+        656.332,
+        513.944,
+        527.214,
+        582.469,
+        556.437,
+        492.611,
+        639.05,
+        434.394,
+        509.567,
+        820.119,
+        757.141,
+        482.783,
+        702.889,
+        720.868,
+        629.645,
+        589.485
+      ]
+    },
+    "client_cpu_warm_total_ms": 265.62,
+    "client_cpu_total_ms": 281.25,
+    "cpu_fallback_count": 0,
+    "errors": [],
+    "ram_pre_load": {
+      "total_phys_mb": 16068.7,
+      "avail_phys_mb": 1733.4,
+      "memory_load_pct": 89,
+      "process_rss_mb": 0.0
+    },
+    "ram_post_load": {
+      "total_phys_mb": 16068.7,
+      "avail_phys_mb": 1322.5,
+      "memory_load_pct": 91,
+      "process_rss_mb": 0.0
+    },
+    "vram_pre_load": {
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "vram_total_mb": 6144,
+      "vram_used_mb": 1099,
+      "vram_free_mb": 4903,
+      "gpu_util_pct": 0
+    },
+    "vram_post_load": {
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "vram_total_mb": 6144,
+      "vram_used_mb": 3277,
+      "vram_free_mb": 2725,
+      "gpu_util_pct": 96
+    },
+    "gpu_util_samples_pct": [
+      84,
+      84,
+      91,
+      91,
+      95,
+      95,
+      89,
+      89,
+      56,
+      56,
+      90,
+      92,
+      92,
+      93,
+      93,
+      96,
+      96,
+      94,
+      94,
+      94,
+      94,
+      88,
+      88,
+      47,
+      47,
+      92,
+      92,
+      96,
+      96,
+      96,
+      96,
+      96,
+      59,
+      59,
+      49,
+      49,
+      90,
+      90,
+      92,
+      92,
+      34,
+      34,
+      58,
+      58
+    ],
+    "ollama_ps_after_load": "NAME                ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL                   \ngemma3:1b           8648f39daa8f    974 MB    100% GPU     16384      llamacpp    Forever                    \nmoondream:latest    55fc3abd3867    1.2 GB    100% GPU     2048       llamacpp    About a minute from now"
+  },
+  "gemma_baseline_with_moondream_loaded": {},
+  "concurrent_gemma_and_moondream": {
+    "alternating_gemma_n5": {
+      "n": 5,
+      "min_ms": 58.538,
+      "median_ms": 83.652,
+      "mean_ms": 147.542,
+      "p95_ms": 360.762,
+      "max_ms": 429.47,
+      "samples_ms": [
+        429.47,
+        58.538,
+        83.652,
+        80.122,
+        85.93
+      ]
+    },
+    "alternating_vision_n5": {
+      "n": 5,
+      "min_ms": 501.713,
+      "median_ms": 667.92,
+      "mean_ms": 625.873,
+      "p95_ms": 695.233,
+      "max_ms": 699.429,
+      "samples_ms": [
+        501.713,
+        678.453,
+        699.429,
+        667.92,
+        581.852
+      ]
+    },
+    "alternating_errors": [],
+    "simultaneous_pairs_n3": [
+      {
+        "wall_ms": 1040.234,
+        "gemma_ms": 671.099,
+        "vision_ms": 1036.215
+      },
+      {
+        "wall_ms": 524.214,
+        "gemma_ms": 159.5,
+        "vision_ms": 523.166
+      },
+      {
+        "wall_ms": 604.969,
+        "gemma_ms": 145.373,
+        "vision_ms": 604.73
+      }
+    ],
+    "simultaneous_errors": [],
+    "ollama_ps_after_concurrent": "NAME                ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL                   \ngemma3:1b           8648f39daa8f    974 MB    100% GPU     16384      llamacpp    Forever                    \nmoondream:latest    55fc3abd3867    1.2 GB    100% GPU     2048       llamacpp    About a minute from now",
+    "vram_after_concurrent": {
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "vram_total_mb": 6144,
+      "vram_used_mb": 3279,
+      "vram_free_mb": 2723,
+      "gpu_util_pct": 93
+    }
+  },
+  "lifecycle_unload": {
+    "unload_returned": true,
+    "unload_ms": 13.436,
+    "ollama_ps_after_unload": "NAME         ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL   \ngemma3:1b    8648f39daa8f    974 MB    100% GPU     16384      llamacpp    Forever",
+    "vram_after_unload": {
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "vram_total_mb": 6144,
+      "vram_used_mb": 1101,
+      "vram_free_mb": 4901,
+      "gpu_util_pct": 0
+    },
+    "ram_after_unload": {
+      "total_phys_mb": 16068.7,
+      "avail_phys_mb": 1770.9,
+      "memory_load_pct": 88,
+      "process_rss_mb": 0.0
+    }
+  },
+  "pre_impl_comparison": {
+    "pre_cpu_warm_median_ms": 2687.072,
+    "pre_cpu_warm_p95_ms": 4249.976,
+    "pre_cpu_cold_ms": 14298.184,
+    "pre_cpu_vram_after_load_mb": 949,
+    "pre_cpu_avail_ram_after_load_mb": 1171.1,
+    "pre_cpu_memory_load_pct": 92,
+    "pre_pil_rotate_median_ms": 18.883,
+    "pre_is_available_median_ms": 75.567,
+    "post_gpu_warm_median_ms": 569.453,
+    "post_gpu_warm_p95_ms": 760.29,
+    "post_gpu_cold_ms": 4660.03,
+    "post_gpu_vram_after_load_mb": 3277,
+    "post_gpu_vram_free_after_load_mb": 2725,
+    "post_gpu_avail_ram_after_load_mb": 1322.5,
+    "post_gpu_memory_load_pct": 91,
+    "post_cv2_rotate_median_ms": 1.042,
+    "post_is_available_cached_median_ms": 0.0,
+    "speedup_warm_median_x": 4.72,
+    "speedup_warm_p95_x": 5.59,
+    "speedup_cold_x": 3.07,
+    "speedup_rotate_median_x": 18.12,
+    "note_process_rss": "psutil not installed in venv; post-impl process_rss_mb reported 0.0 and is excluded in favor of OS GlobalMemoryStatusEx avail_phys_mb/memory_load_pct."
+  }
+}
